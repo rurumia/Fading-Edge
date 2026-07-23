@@ -286,7 +286,7 @@ h1,h2,h3,p{margin-top:0}
   box-shadow:0 25px 90px #000
 }
 .battle-result-dock{
-  position:absolute;z-index:12;top:12px;right:12px;width:min(260px,42%);padding:12px 14px;
+  position:fixed;z-index:110;top:76px;right:20px;width:min(260px,42vw);padding:12px 14px;
   text-align:left;color:#f2ead7;background:#171c28ee;border:1px solid #c4a968;border-radius:6px;
   box-shadow:0 10px 28px #0009;cursor:pointer
 }
@@ -321,7 +321,7 @@ h1,h2,h3,p{margin-top:0}
   .opponent-panel{width:94vw}.opponent-grid{grid-template-columns:1fr}
   .card-detail-layout{grid-template-columns:1fr}.card-detail-preview{width:min(300px,100%);margin:auto}
   .reward-grid{grid-template-columns:1fr}.reward-card{height:420px}
-  .battle-result-dock{width:min(220px,70%)}
+  .battle-result-dock{top:74px;right:10px;width:min(220px,70vw)}
   .battle-result-scores{grid-template-columns:1fr}
   #battleHud{height:66px;grid-template-columns:78px minmax(0,1fr) 78px;padding:4px;gap:4px}
   .hudSide,.hudMid{padding:4px;font-size:9px;overflow:hidden}.hud-portrait{display:none}.hud-copy{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.4}

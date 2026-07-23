@@ -31,6 +31,8 @@ function createSide(owner,role,deck,rng){
 }
 
 function startBattle(){
+  clearBattleResult?.();
+  closeModal?.();
   const seed=(Date.now()&0x7fffffff);
   const rng=seeded(seed);
   const map=createCells();

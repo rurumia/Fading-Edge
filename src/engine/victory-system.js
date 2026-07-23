@@ -102,6 +102,8 @@ function minimizeBattleResult(){
   const modal=document.getElementById("modal"),dock=document.getElementById("battleResultDock");
   if(!B?.ended||!battleResultState||!modal.classList.contains("battle-result-open"))return false;
   modal.classList.remove("open","battle-result-open");
+  modalAction=null;
+  if(typeof hideUnitHoverCard==="function")hideUnitHoverCard();
   if(dock){
     const {winner,reason,counts:c}=battleResultState;
     dock.innerHTML=`<b>${winner===1?"战斗胜利":"战斗失败"}</b><span>${reason}</span>`+

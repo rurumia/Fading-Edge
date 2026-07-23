@@ -1392,7 +1392,7 @@ try {
     sinaCardAudit.skill.height!==2||sinaCardAudit.skill.cooldown!==1||sinaCardAudit.skill.submitCalls!==1){
     throw new Error(`Sina card audit failed: ${JSON.stringify(sinaCardAudit)}`);
   }
-  await client.evaluate(`B.ended=false;endBattle(1,"自动化结算")`);
+  await client.evaluate(`B.ended=false;B.spatial.paint.apply({shape:GameContinuousGeometry.circle({x:12,y:12},2),owner:1,kind:"paint",strength:1});drawBattle();endBattle(1,"自动化结算")`);
   await delay(350);
   const settlementUi=await client.evaluate(`(()=>{
     const modal=document.getElementById("modal"),dock=document.getElementById("battleResultDock");
@@ -1400,11 +1400,22 @@ try {
       document.getElementById("modalBox").textContent.includes("战斗胜利");
     handleModalBackdropClick({target:modal});
     const minimized=!modal.classList.contains("open")&&!dock.hidden&&dock.textContent.includes("点击展开结算");
+    document.getElementById("overlayCanvas").dispatchEvent(new MouseEvent("click",{bubbles:true}));
+    const mapClickKeepsDock=!dock.hidden&&!modal.classList.contains("open");
     dock.click();
     const restored=modal.classList.contains("open")&&modal.classList.contains("battle-result-open")&&dock.hidden;
-    return {full,minimized,restored};
+    const previousResets=GameProductionBattlefield.terrainRenderer.diagnostics().paintFieldResets;
+    const paintedBeforeRestart=B.spatial.paint.measure().player;
+    startBattle();
+    const freshTerritory=B.spatial.paint.measure();
+    const resetDiagnostics=GameProductionBattlefield.terrainRenderer.diagnostics();
+    const newBattleNeutral=paintedBeforeRestart>0&&freshTerritory.player===0&&freshTerritory.enemy===0&&
+      freshTerritory.neutral===1800&&resetDiagnostics.paintFieldResets>previousResets&&dock.hidden&&
+      !modal.classList.contains("open");
+    return {full,minimized,mapClickKeepsDock,restored,newBattleNeutral};
   })()`);
-  if(!settlementUi.full||!settlementUi.minimized||!settlementUi.restored){
+  if(!settlementUi.full||!settlementUi.minimized||!settlementUi.mapClickKeepsDock||!settlementUi.restored||
+    !settlementUi.newBattleNeutral){
     throw new Error(`Settlement UI failed: ${JSON.stringify(settlementUi)}`);
   }
   await client.send("Page.navigate", {url: spinePreviewUrl});

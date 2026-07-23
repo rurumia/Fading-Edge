@@ -227,9 +227,10 @@
     let backgroundFailed = false;
     let sourceReady = false;
     let renderedCrystalVersion = null;
+    let renderedPaintField = null;
     const inkDensityTexture = buildInkDensityTexture();
     const renderStats = {
-      fullRedraws: 0, partialRedraws: 0, crystalRebuilds: 0, backgroundDraws: 0,
+      fullRedraws: 0, partialRedraws: 0, crystalRebuilds: 0, backgroundDraws: 0, paintFieldResets: 0,
       lastMode: "none", lastRasterPixels: 0, lastRenderMs: 0
     };
 
@@ -503,8 +504,10 @@
       const dirty = paintField?.consumeDirtyBounds?.() || null;
       const crystalVersion = battle.spatial?.regions?.version?.("crystal") ?? 0;
       const crystalChanged = renderedCrystalVersion !== crystalVersion;
+      const paintFieldChanged = paintField !== renderedPaintField;
+      if (paintFieldChanged) renderStats.paintFieldResets++;
       if (crystalChanged) rebuildCrystalLayer(battle, width, height);
-      const forceFull = resized || !sourceReady || !paintField || crystalChanged;
+      const forceFull = resized || !sourceReady || !paintField || crystalChanged || paintFieldChanged;
       let area = null;
       if (forceFull) area = {minX: 0, minY: 0, maxX: width - 1, maxY: height - 1};
       else if (dirty) area = {
@@ -523,6 +526,7 @@
         renderStats.lastRenderMs = 0;
       }
       renderedCrystalVersion = crystalVersion;
+      renderedPaintField = paintField;
 
       context.clearRect(0, 0, size.width, size.height);
       context.fillStyle = "#171716";
