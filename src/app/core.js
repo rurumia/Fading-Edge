@@ -207,7 +207,7 @@ function handleModalBackdropClick(event){
 
 function openHelp(){
   openModal(`
-    <h1>墨缚之塔</h1>
+    <h1>褪色边缘</h1>
     <p>每个行动回合只能进行一次有效操作：打出一张牌、使用技能、完成牺牲流程或结束回合。</p>
     <ul>
       <li>书灵会按照出生顺序自动移动、涂色并攻击。</li>

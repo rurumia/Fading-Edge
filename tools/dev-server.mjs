@@ -28,5 +28,5 @@ createServer(async (request, response) => {
     response.end("Not found");
   }
 }).listen(port, "127.0.0.1", () => {
-  console.log(`墨缚之塔开发服务器：http://127.0.0.1:${port}`);
+  console.log(`褪色边缘开发服务器：http://127.0.0.1:${port}`);
 });
