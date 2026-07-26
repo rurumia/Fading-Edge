@@ -16,6 +16,18 @@ function advanceFlightStatus(unit,land=landUnit){
 
 window.GameFlightStatus=Object.freeze({advance:advanceFlightStatus});
 
+function reportTurnError(stage,error){
+  console.error(`[TurnEngine] ${stage}`,error);
+}
+
+function updateTurnUI(stage="回合界面刷新"){
+  try{updateUI()}catch(error){reportTurnError(stage,error)}
+}
+
+function drawTurnBattle(stage="战场绘制"){
+  try{drawBattle()}catch(error){reportTurnError(stage,error)}
+}
+
 /* =========================================================
    回合流程
 ========================================================= */
@@ -29,15 +41,16 @@ async function startTurn(owner){
   const s=side(owner);
   s.sacrifices=0;s.spellRefunds=0;s.landedThisTurn=false;
   s.playedAggressive=false;s.bonusPlayAfterSacrifice=false;
+  s.freeSacrifices=0;
   GameModifierSystem.startTurn(s);
-  B.speed=B.global>=B.fastFrenzyStart?3:B.global>=B.frenzyStart?2:1;
+  B.speed=GamePresentationSettingsSystem.battleSpeed(presentationSettings,{frenzy:B.global>=B.frenzyStart});
   if(owner===2&&typeof refreshSummonIntents==="function")refreshSummonIntents();
 
   if(s.skipNext||s.skipTurns>0){
     s.skipNext=false;
     if(s.skipTurns>0)s.skipTurns--;
     addLog(`${ownerName(owner)}的行动回合被跳过。`,"s");
-    updateUI();
+    updateTurnUI("跳过回合界面刷新");
     await sleep(300/B.speed);
     await resolveTurn(owner);
     return;
@@ -45,24 +58,55 @@ async function startTurn(owner){
 
   if(s.skillCd>0)s.skillCd--;
 
-  B.wells.filter(w=>w.owner===owner).forEach(()=>gainInk(s,INK_WELL_INCOME,"墨井"));
-  processTurnStartResources(owner);
-  processStatuses(owner);
-  drawTo(s,5);
+  try{B.wells.filter(w=>w.owner===owner).forEach(()=>gainInk(s,INK_WELL_INCOME,"墨井"))}
+  catch(error){reportTurnError(`${ownerName(owner)}墨井产出`,error)}
+  try{processTurnStartResources(owner)}catch(error){reportTurnError(`${ownerName(owner)}回合开始资源结算`,error)}
+  try{GameTraceBossSystem?.applyTurnStart(B,owner,{gainInk,log:addLog})}catch(error){reportTurnError("第二周目预案校正",error)}
+  if(owner===1){
+    s.ownerTurnNumber=(s.ownerTurnNumber||0)+1;
+    if(s.ownerTurnNumber===4&&s.relicTemporaryCap){
+      s.cap=Math.max(0,s.cap-s.relicTemporaryCap);
+      s.ink=Math.min(s.ink,s.cap);
+      addLog("冷启动拨片的临时墨水上限已经撤销。","s");
+      s.relicTemporaryCap=0;
+    }
+  }
+  try{processStatuses(owner)}catch(error){reportTurnError(`${ownerName(owner)}状态推进`,error)}
+  try{drawTo(s,5)}catch(error){reportTurnError(`${ownerName(owner)}补牌`,error)}
+
+  const automated=owner===2||B.global>=B.frenzyStart;
+  try{
+    if(GameMapItemRuntime.prepareTurn(owner,{automated}))return;
+  }catch(error){reportTurnError(`${ownerName(owner)}临时物品选择`,error)}
 
   B.busy=false;
-  updateUI();
+  updateTurnUI("回合开始界面刷新");
 
   if(owner===2){
     B.busy=true;
     await sleep(700/B.speed);
     await enemyAction();
   }else if(B.global>=B.frenzyStart){
-    B.busy=true;
-    addLog("狂热自动逻辑接管玩家操作。","s");
-    await sleep(500/B.speed);
-    await frenzyAction();
+    if(GamePresentationSettingsSystem.requiresFrenzyStep(presentationSettings,{frenzy:true,owner})){
+      B.awaitingFrenzyStep=true;
+      addLog("狂热计划已锁定，等待逐行动确认。","s");
+      updateTurnUI("狂热逐行动确认");
+    }else{
+      B.busy=true;
+      addLog("狂热自动逻辑接管玩家操作。","s");
+      await sleep(500/B.speed);
+      await frenzyAction();
+    }
   }
+}
+
+async function advanceFrenzyStep(){
+  if(!B||B.ended||B.current!==1||B.global<B.frenzyStart||B.busy)return false;
+  B.awaitingFrenzyStep=false;
+  B.busy=true;
+  updateTurnUI("执行狂热行动");
+  await frenzyAction();
+  return true;
 }
 
 function processTurnStartResources(owner){
@@ -100,8 +144,17 @@ function processStatuses(owner){
 
 async function submitAction(){
   if(B.busy||B.current!==1||B.ended)return;
-  B.busy=true;updateUI();
-  await resolveTurn(1);
+  B.busy=true;
+  updateTurnUI("行动提交界面刷新");
+  try{
+    await resolveTurn(1);
+  }catch(error){
+    reportTurnError("玩家回合推进",error);
+    if(!B.ended){
+      B.current=1;B.busy=false;B.selected=null;B.targetStep=0;B.targetData=null;
+      updateTurnUI("玩家回合恢复界面刷新");
+    }
+  }
 }
 
 async function resolveTurn(owner){
@@ -113,26 +166,34 @@ async function resolveTurn(owner){
 
   for(const u of units){
     if(u.dead)continue;
-    await unitAct(u);
-    while(!u.dead&&u.extraActions>0){
-      u.extraActions--;
+    try{
       await unitAct(u);
+      while(!u.dead&&u.extraActions>0){
+        u.extraActions--;
+        await unitAct(u);
+      }
+    }catch(error){
+      u.extraActions=0;
+      reportTurnError(`书灵「${u.name}」运算`,error);
     }
-    drawBattle();
+    drawTurnBattle(`书灵「${u.name}」结算绘制`);
     await sleep(90/B.speed);
   }
 
-  processEndResources(owner);
-  processArchiveEnd(owner);
-  infiltration();
-  updateWells();
-  cleanupDead();
+  try{processEndResources(owner)}catch(error){reportTurnError(`${ownerName(owner)}回合结束资源结算`,error)}
+  side(owner).alisaControlEvents=0;
+  try{processArchiveEnd(owner)}catch(error){reportTurnError(`${ownerName(owner)}归档结算`,error)}
+  try{infiltration()}catch(error){reportTurnError("浸润结算",error)}
+  try{updateWells()}catch(error){reportTurnError("墨井结算",error)}
+  try{cleanupDead()}catch(error){reportTurnError("离场清理",error)}
+  try{GameElitBossSystem?.applyTurnEnd(B,owner,{damage,log:addLog})}catch(error){reportTurnError("终雨检验结算",error)}
 
   B.global++;
   if(B.global%2===0){
     B.round++;
     B.player.cap+=2;
     B.enemy.cap+=2;
+    try{GameMapItemRuntime.endRound()}catch(error){reportTurnError("临时物品轮末结算",error)}
   }
 
   if(owner===2&&checkVictory())return;
@@ -141,11 +202,11 @@ async function resolveTurn(owner){
   }
 
   if(B.global===B.frenzyStart)addLog("狂热将在下一回合开始。","s");
-  if(B.global===B.fastFrenzyStart)addLog("狂热速度提升至 3×。","s");
+  if(B.global===B.fastFrenzyStart&&presentationSettings.frenzyMode==="fast")addLog("狂热进入快速结算，演算速度固定为 4×。","s");
 
-  updateUI();
+  updateTurnUI("回合交接界面刷新");
   await sleep(180/B.speed);
-  startTurn(enemyOf(owner));
+  await startTurn(enemyOf(owner));
 }
 
 function processEndResources(owner){
@@ -194,6 +255,7 @@ function archiveAutoTarget(def,owner,options={}){
     return GameTargetResolver.bestLegal(B.units,target=>validateTarget(def,owner,target),
       (a,b)=>a.hp-b.hp||a.birth-b.birth);
   }
+  if(def.target==="constructSwap")return findAutoTarget(def,owner);
   if(def.target==="cell"){
     return GameTargetResolver.bestLegal(B.cells,target=>validateTarget(def,owner,target),
       (a,b)=>Math.abs(a.c-30)-Math.abs(b.c-30)||a.r-b.r);
@@ -226,14 +288,22 @@ function processArchiveEnd(owner){
     const target=entry.source==="skill"
       ?resolveStoredArchiveTarget(entry,owner)
       :archiveAutoTarget(def,owner);
-    const valid=def.target==="none"||validateTarget(def,owner,target);
+    const targetValid=def.target==="none"||validateTarget(def,owner,target);
+    const discardRule=discardRuleForCard(def,target);
+    const discardInstances=discardRule?GameDiscardSelectionSystem.choose(s,instance,discardRule):[];
+    const canDiscard=!discardRule||GameDiscardSelectionSystem.validate(s,instance,discardRule,discardInstances);
     s.discard.push(instance);
-    if(valid){
+    if(targetValid&&canDiscard){
+      if(discardRule){
+        const discarded=GameDiscardSelectionSystem.commit(s,instance,discardRule,discardInstances);
+        discarded.forEach(card=>addLog(`${ownerName(owner)}因${discardRule.reason}弃置「${card.name}」。`,"s"));
+      }
       markCardPlayed(s,def);
       executeCard(def,owner,target,{sourceInstance:instance,archived:true,archiveSource:entry.source});
       refundSpellSystems(owner,def);
       addLog(`${ownerName(owner)}的归档牌「${def.name}」在锁定目标免费发动。`,owner===1?"p":"e");
-    }else addLog(`归档牌「${def.name}」的锁定目标已失效，进入弃牌堆且未产生效果。`,"s");
+    }else if(!targetValid)addLog(`归档牌「${def.name}」的锁定目标已失效，进入弃牌堆且未产生效果。`,"s");
+    else addLog(`归档牌「${def.name}」没有足够的可弃手牌，进入弃牌堆且未产生效果。`,"s");
     drawTo(s,5);
   });
 }

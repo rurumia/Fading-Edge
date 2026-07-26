@@ -8,7 +8,10 @@
     "fine.spell-guard": 1, "fine.ink-solidifier": 2, "fine.living-statue": 1,
     "fine.binding-bottle": 2, "fine.arcane-recorder": 1,
     "20735.maintenance-alpha": 1, "20735.cycle-pump": 1, "20735.emergency-generator": 1,
-    "20735.patrol-a": 1, "20735.purifier-mk2": 2, "20735.painting-delta": 2
+    "20735.patrol-a": 1, "20735.purifier-mk2": 2, "20735.painting-delta": 2,
+    "alisa.greedy-bank": 1, "alisa.toxic-spindle": 1, "alisa.marionette-dancer": 2,
+    "alisa.marionette-twins": 1, "alisa.jack-box": 1, "alisa.blind-snake-guard": 2,
+    "alisa.ouroboros": 3
   });
   function styleFor(id) {
     if (id === "initial.spreader") return {shape:"fan",lengthRatio:1.05,widthRatio:1.2,spacingU:.42};
@@ -16,6 +19,7 @@
     if (id === "initial.fighter") return {shape:"blade",lengthRatio:1.35,widthRatio:.72,spacingU:.34};
     if (id.startsWith("sina.")) return {shape:"feather",lengthRatio:1.4,widthRatio:.72,spacingU:.34};
     if (id.startsWith("fine.")) return {shape:"crystal",lengthRatio:1.18,widthRatio:.9,spacingU:.36};
+    if (id.startsWith("alisa.")) return {shape:"thread",lengthRatio:1.3,widthRatio:.62,spacingU:.3};
     if (["20735.cycle-pump","20735.emergency-generator","20735.scrap-pile"].includes(id))
       return {shape:"roller",lengthRatio:.82,widthRatio:1.18,spacingU:.32};
     return {shape:"gear",lengthRatio:1,widthRatio:1,spacingU:.38};
@@ -53,6 +57,12 @@
   }
 
   function forUnit(unit, rate = unit?.paint || 0) {
+    if(unit?.effectId?.startsWith("alisa."))return Object.freeze({
+      id:unit.effectId,shape:"thread",lengthRatio:1.3,widthRatio:.62,spacingU:.3,
+      widthU:sizeForRate(rate),baseRate:rate,hardness:.88,flow:1,pressure:true,
+      pressureMin:.22,offsetU:-.16,lateralOffsetU:0,rotationMode:"normal",stationaryStamp:rate>0,
+      trailEffectId:null
+    });
     const id = global.GameBattlefieldAdapter?.visualProfileId(unit) || "initial.spreader";
     return atRate(id, rate);
   }

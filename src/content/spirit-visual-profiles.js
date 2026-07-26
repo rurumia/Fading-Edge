@@ -53,8 +53,22 @@
     ["20735.painting-delta", "涂装无人机·Δ型", ["ability"]],
     ["20735.repair-omega", "修复无人机·Ω型", ["ability"]]
   ];
+  const ALISA = [
+    ["alisa.greedy-bank", "贪婪储蓄罐", ["ability"]],
+    ["alisa.toxic-spindle", "纺毒灵枢", ["ability"]],
+    ["alisa.molting-box", "蛇蜕魔盒", ["ability"]],
+    ["alisa.ticket-machine", "自动售票机", ["ability"]],
+    ["alisa.marionette-dancer", "提线舞女", ["ability"]],
+    ["alisa.iron-maiden", "毒牙铁处女", ["ability"]],
+    ["alisa.dollhouse", "微缩娃娃屋", ["ability"]],
+    ["alisa.marionette-twins", "提线双子", ["ability"]],
+    ["alisa.jack-box", "惊吓小丑盒", ["ability"]],
+    ["alisa.blind-snake-guard", "盲眼蛇卫", ["ability"]],
+    ["alisa.ouroboros", "禁忌拼图：缝合巨怪“衔尾”", ["ability"]],
+    ["alisa.string-puppet", "提线假人", ["ability"]]
+  ];
 
-  const profiles = [...INITIAL, ...SINA, ...FINE, ...ROLE_20735].map(([id, name, extra = []]) => {
+  const profiles = [...INITIAL, ...SINA, ...FINE, ...ROLE_20735, ...ALISA].map(([id, name, extra = []]) => {
     const assetId = id;
     const aliases = {...SPREADER_ANIMATION_ALIASES};
     for (const animation of extra) delete aliases[animation];

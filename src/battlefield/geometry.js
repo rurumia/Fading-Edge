@@ -51,29 +51,9 @@
     const rows = Array.from({length: maxRow - minRow + 1}, (_, index) =>
       Object.freeze([...(definition.rows?.[index] || [])])
     );
-    const active = new Map();
-    const rects = [];
-    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-      const globalRow = minRow + rowIndex;
-      const current = new Set();
-      const spans = rows[rowIndex];
-      for (let index = 0; index < spans.length; index += 2) {
-        const key = `${spans[index]}:${spans[index + 1]}`;
-        current.add(key);
-        if (!active.has(key)) active.set(key, {minColumn: spans[index], maxColumn: spans[index + 1], minRow: globalRow, maxRow: globalRow});
-        else active.get(key).maxRow = globalRow;
-      }
-      for (const [key, rect] of active) {
-        if (!current.has(key)) {
-          rects.push(Object.freeze({...rect}));
-          active.delete(key);
-        }
-      }
-    }
-    for (const rect of active.values()) rects.push(Object.freeze({...rect}));
     return Object.freeze({
       kind: "rasterMask", width, height, minColumn, maxColumn, minRow, maxRow,
-      rows: Object.freeze(rows), rects: Object.freeze(rects)
+      rows: Object.freeze(rows), renderMode: "row-spans"
     });
   }
 

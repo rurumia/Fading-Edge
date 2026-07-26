@@ -44,7 +44,8 @@
       id: "emergency-generator", name: "应急发电机", cost: 2, type: "资源书灵", target: "summon",
       text: "持续2回合。登场时获得1墨水并弃1张其他手牌；回合结束产出2墨水。",
       stats: {attack: 0, hp: 1, move: 0, paint: 1, ai: "avoid"},
-      duration: 2, tags: ["资源", "设施"], effectId: "20735.emergency-generator"
+      duration: 2, tags: ["资源", "设施"], effectId: "20735.emergency-generator",
+      discardRule: {count: 1, reason: "应急发电机"}
     },
     {
       id: "scrap-pile", name: "废料堆", cost: 1, type: "资源书灵", target: "summon",
@@ -91,7 +92,8 @@
     {
       id: "system-maintenance", name: "系统维护", cost: 2, type: "效果卡", target: "own",
       text: "资源书灵持续时间+1并弃1张其他手牌；进攻书灵恢复2耐久。",
-      tags: ["维护"], effectId: "20735.system-maintenance"
+      tags: ["维护"], effectId: "20735.system-maintenance",
+      discardRule: {count: 1, reason: "系统维护过载", condition: "targetResource"}
     },
     {
       id: "area-purge", name: "区域净化协议", cost: 5, type: "效果卡", target: "cell",

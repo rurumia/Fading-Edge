@@ -23,7 +23,7 @@ function updateUI(){
   document.getElementById("enemyHud").innerHTML=
     `<div class="hud-character">
       ${rolePortrait(B.enemy.role,"hud-portrait","avatar")}
-      <div class="hud-copy"><b>敌人 · ${ROLE_NAME[B.enemy.role]}</b><br>
+      <div class="hud-copy"><b>敌人 · ${ROLE_NAME[B.enemy.role]}${B.isTraceBoss?" · 第二周目预案":""}</b><br>
        墨水 ${formatInk(B.enemy.ink)}/${formatInk(B.enemy.cap)}
        　区域 ${c.e.toFixed(1)}U²（${ePct}%）
        　书灵 ${B.units.filter(u=>!u.dead&&u.owner===2).length}
@@ -32,15 +32,17 @@ function updateUI(){
 
   document.getElementById("mapStats").innerHTML=
     `完整轮：${B.round}<br>全局行动：${B.global}/${B.settlementLimit}<br>
-     狂热：${B.frenzyStart}（3×：${B.fastFrenzyStart}）<br>
+     狂热：${B.frenzyStart}（${presentationSettings.frenzyMode==="step"?"逐行动":presentationSettings.frenzyMode==="fast"?"快速结算":"连续"}）<br>
      中立面积：${c.n.toFixed(1)}U²<br>速度：${B.speed}×<br>
      墨井：玩家 ${B.wells.filter(w=>w.owner===1).length} /
-     敌人 ${B.wells.filter(w=>w.owner===2).length}`;
+     敌人 ${B.wells.filter(w=>w.owner===2).length}<br>
+     临时物品：${B.temporaryItems?.length||0}（下次刷新：第 ${B.mapItemState?.nextSpawnRound??"-"} 轮）`;
 
   document.getElementById("intentRow").innerHTML=B.intents.map((x,i)=>
     `<div class="intent ${i===0?"next":""}" data-intent-index="${i}" data-instance-id="${x.instanceId}"
-      aria-label="敌方意图 ${i+1}：${x.name}，${x.targetHint}">
-      ${i+1}. ${x.name}<br><span class="small">${x.targetHint}</span>
+      aria-label="敌方意图 ${i+1}：${x.name}，${x.targetHint}。${x.reasonText||""}。${x.rangeText||""}"
+      title="${x.reasonText||""}">
+      ${i+1}. ${x.name}<br><span class="small">${x.targetHint}</span><span class="intent-range">${x.rangeText||""}</span>
     </div>`).join("");
 
   renderHand();
@@ -50,7 +52,9 @@ function updateUI(){
   setPhase(B.busy
     ?`${ownerName(B.current)}结算中`
     :B.current===1
-      ?B.player.bonusPlayAfterSacrifice?"精炼协议：可使用一张牌或结束回合":
+      ?B.selected?.kind==="mapItemWarp"?"折跃信标：选择传送位置":
+        B.selected?.kind==="mapItemCopy"?"复印机：选择复制卡牌":
+        B.player.bonusPlayAfterSacrifice?"精炼协议：可使用一张牌或结束回合":
         B.player.sacrifices===1?"牺牲流程：可再牺牲一张或结束回合":"玩家操作阶段"
       :"敌人操作阶段");
   drawBattle();
@@ -63,8 +67,10 @@ function renderHand(){
     const d=getDef(inst);
     const skillHandMode=B.selected?.kind==="skill"&&roleDef(B.player.role)?.skill?.target==="hand";
     const archiveTargetMode=B.selected?.kind==="archiveTarget";
+    const mapItemChoiceMode=B.selected?.kind?.startsWith("mapItem");
     const canPlayAfterSacrifice=B.player.sacrifices===0||B.player.bonusPlayAfterSacrifice;
-    const playable=B.player.ink>=d.cost&&!B.busy&&B.current===1&&canPlayAfterSacrifice&&!skillHandMode&&!archiveTargetMode;
+    const playable=B.player.ink>=d.cost&&!B.busy&&B.current===1&&canPlayAfterSacrifice&&
+      !skillHandMode&&!archiveTargetMode&&!mapItemChoiceMode;
     const archiveCandidate=skillHandMode&&!B.busy&&B.current===1;
     const el=document.createElement("div");
     el.className=`game-card role-${d.role} hand-card ${playable||archiveCandidate?"":"unplayable"} ${archiveCandidate?"archive-candidate":""} ${B.selected?.inst===inst?"selected":""}`;
@@ -74,7 +80,8 @@ function renderHand(){
         `,
       actions:`<div class="hand-actions">
         <button ${skillHandMode?`onclick="selectSkillHandCard(${inst.id})"`:`${!playable?"disabled":""} onclick="selectCard(${inst.id})"`}>${skillHandMode?"归档":"使用"}</button>
-        <button ${B.busy||B.current!==1||inst.protected||B.player.sacrifices>=2||skillHandMode||archiveTargetMode?"disabled":""}
+        <button ${B.busy||B.current!==1||inst.protected||B.player.sacrifices>=2&&!(B.player.freeSacrifices>0)||
+          skillHandMode||archiveTargetMode||mapItemChoiceMode?"disabled":""}
           onclick="sacrificeCard(${inst.id})">牺牲</button>
         <button onclick="showCardDetail('${d.name.replaceAll("'","\\'")}')">详情</button>
       </div>`
@@ -102,7 +109,8 @@ function renderSkill(){
   const noSkillTarget=skill.target==="hand"&&!s.hand.length;
   document.getElementById("skillPanel").innerHTML=`
     <h3>${ROLE_NAME[s.role]} · ${skill.name}</h3>
-    <button onclick="useSkill()" ${B.busy||B.current!==1||s.skillCd>0||s.sacrifices>0||noSkillTarget?"disabled":""}>使用技能</button>
+    <button onclick="useSkill()" ${B.busy||B.current!==1||s.skillCd>0||s.sacrifices>0||
+      B.selected?.kind?.startsWith("mapItem")||noSkillTarget?"disabled":""}>使用技能</button>
     <p class="small">${skill.description}</p>
     <p>${skill.cooldown?`冷却：${s.skillCd}`:"无冷却 · 消耗本回合行动"}</p>
   `;
@@ -163,8 +171,9 @@ function renderTurnPanel(){
   const s=B.player;
   document.getElementById("turnPanel").innerHTML=`
     <h3>行动控制</h3>
-    <p>牌堆：${s.draw.length}<br>弃牌：${s.discard.length}<br>本回合牺牲：${s.sacrifices}/2</p>
-    <button onclick="endTurn()" ${B.busy||B.current!==1?"disabled":""}>结束回合</button>
+    <p>牌堆：${s.draw.length}<br>弃牌：${s.discard.length}<br>本回合牺牲：${s.sacrifices}/2${s.freeSacrifices?`<br>回收机额外牺牲：${s.freeSacrifices}`:""}</p>
+    ${B.awaitingFrenzyStep?`<button class="primary-command" onclick="advanceFrenzyStep()">执行下一次狂热行动</button>`:
+      `<button onclick="endTurn()" ${B.busy||B.current!==1||B.selected?.kind?.startsWith("mapItem")?"disabled":""}>结束回合</button>`}
     <button onclick="pauseMenu()">暂停</button>
     <div class="card-operation-help">
       <strong>卡牌操作</strong>

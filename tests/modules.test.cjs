@@ -15,15 +15,30 @@ load("src/engine/archive-system.js");
 load("src/engine/archive-target-snapshot.js");
 load("src/engine/archive-cast-system.js");
 load("src/engine/hand-system.js");
+load("src/engine/discard-selection-system.js");
 load("src/engine/modifier-system.js");
 load("src/engine/status-system.js");
 load("src/engine/drone-link-system.js");
 load("src/engine/target-resolver.js");
 load("src/engine/opponent-selection.js");
+load("src/engine/disorder-storm-system.js");
 load("src/engine/map-rules.js");
+load("src/engine/relic-mechanism-system.js");
+load("src/engine/map-item-system.js");
+load("src/engine/spirit-action-strategies.js");
+load("src/engine/spirit-action-policy.js");
 load("src/content/character-20735.js");
 load("src/content/effects-20735.js");
+load("src/content/character-alisa.js");
+load("src/content/effects-alisa.js");
+load("src/ai/strategy-registry.js");
+load("src/ai/strategy-sina.js");
+load("src/ai/strategy-fine.js");
+load("src/ai/strategy-20735.js");
+load("src/ai/strategy-alisa.js");
+load("src/ai/frenzy-planner.js");
 load("src/engine/turn-engine.js");
+load("src/ui/run-loadout-view.js");
 
 global.window=global;
 load("src/engine/opponent-ai.js");
@@ -33,6 +48,250 @@ test("enemy archive cadence leaves alternating turns for normal intents", () => 
   assert.equal(GameOpponentIntentRules.shouldEnemyArchive(3),false);
   assert.equal(GameOpponentIntentRules.shouldEnemyArchive(5),true);
   assert.equal(GameOpponentIntentRules.shouldEnemyArchive(7),false);
+});
+
+test("every playable role owns an independent enemy AI strategy", () => {
+  assert.deepEqual(GameAIStrategyRegistry.ids().sort(),["20735","alisa","fine","sina"]);
+  const context={flyingOwn:0,groundedOwn:3,phase:.2,hasOwn:()=>false};
+  const def={name:"全体升空！",type:"效果卡",cost:10};
+  const sinaScore=GameAIStrategyRegistry.get("sina").cardScore({def,context});
+  const fineScore=GameAIStrategyRegistry.get("fine").cardScore({
+    def,context:{...context,crystalArea:0,enemyUnits:[]}
+  });
+  assert.ok(sinaScore[0]>fineScore[0]);
+});
+
+test("frenzy obeys configured play priority instead of tactical score", () => {
+  const first={id:1,priority:0,order:2};
+  const second={id:2,priority:1,order:0};
+  const third={id:3,priority:1,order:1};
+  const chosen=GameFrenzyPlanner.choosePlay([third,second,first],instance=>
+    instance===first?null:{instance,score:instance===third?999:1});
+  assert.equal(chosen.instance,second);
+});
+
+test("frenzy sacrifice keeps protected cards and removes lowest configured priorities first", () => {
+  const protectedCard={id:1,priority:9,order:3,protected:true};
+  const cards=[{id:2,priority:1,order:0},{id:3,priority:8,order:1},{id:4,priority:8,order:2},protectedCard];
+  assert.deepEqual(GameFrenzyPlanner.sacrificeCandidates(cards).map(card=>card.id),[4,3,2]);
+});
+
+test("disorder storm keeps complete envelopes apart and resolves flying units in stable order", () => {
+  const storm=GameDisorderStormSystem;
+  const cells=[
+    {id:"edge",x:1,y:1},{id:"first",x:5,y:5},{id:"near",x:7,y:5},{id:"second",x:15,y:5}
+  ];
+  const legal=storm.legalCandidates(cells,{pointForCell:cell=>cell,radiusU:3,widthU:20,heightU:10});
+  assert.deepEqual(legal.map(cell=>cell.id),["first","near","second"]);
+  const landed=[];
+  const battle={cells,units:[{id:2,birth:2,height:2,cell:{}},{id:1,birth:1,height:2,cell:{}}]};
+  const results=storm.resolve(battle,{
+    pointForCell:cell=>cell,pointForUnit:unit=>unit.cell,radiusU:3,widthU:20,heightU:10,rng:()=>0,
+    moveAndLand:(unit,cell)=>{unit.height=1;unit.cell=cell;cell.ground=unit;landed.push(unit.id);return true}
+  });
+  assert.deepEqual(landed,[1,2]);
+  assert.equal(results.length,2);
+  assert.ok(Math.hypot(results[0].center.x-results[1].center.x,results[0].center.y-results[1].center.y)>=6);
+});
+
+test("run loadout preview keeps the first three relics in acquisition order", () => {
+  const state={artifacts:[{id:"first",level:1},{id:"second",level:2},{id:"third",level:1},{id:"fourth",level:1}]};
+  const preview=GameRunLoadoutView.previewArtifacts(state,id=>({id,name:id}));
+  assert.deepEqual(preview.map(entry=>entry.definition.id),["first","second","third"]);
+  assert.equal(preview[1].owned.level,2);
+  assert.ok(GameRunLoadoutView.RUN_SCREEN_IDS.includes("battle"));
+  assert.ok(GameRunLoadoutView.RUN_SCREEN_IDS.includes("summaryScreen"));
+});
+
+test("temporary map items scale from one to three with territory disparity", () => {
+  assert.equal(global.GameMapItemSystem.atlasUrl, "images/battle_map_items_atlas.png");
+  assert.equal(GameMapItemSystem.spawnCount(400,400,1800),1);
+  assert.equal(GameMapItemSystem.spawnCount(620,390,1800),2);
+  assert.equal(GameMapItemSystem.spawnCount(1000,300,1800),3);
+  assert.equal(GameMapItemSystem.definitions().length,9);
+});
+
+test("spirit action registry exposes ten configurable strategies with player-facing descriptions", () => {
+  const strategies = GameSpiritActionStrategies.options();
+  assert.equal(strategies.length, 10);
+  assert.equal(new Set(strategies.map(strategy => strategy.id)).size, 10);
+  assert.ok(strategies.every(strategy => strategy.name && strategy.description.length >= 10));
+  for (const id of ["expand","aggressive","avoid","guard","item","well","frontline","intercept","survival","support"])
+    assert.ok(strategies.some(strategy => strategy.id === id));
+});
+
+test("one temporary item assigns only one active seeker per faction", () => {
+  const item={id:"item-a",typeId:"weapon-module",cell:{r:0,c:5},claimantUnitId:null,claimOwner:0};
+  const units=Array.from({length:3},(_,index)=>({
+    id:index+1,birth:index+1,owner:1,cell:{r:0,c:index},dead:false,resource:false,
+    move:3,attack:index,ai:"expand",actionLogic:index===2?"item":"expand",tags:[]
+  }));
+  const assignments=GameSpiritActionPolicy.assignItemSeekers({units,temporaryItems:[item]}, {
+    distance:(left,right)=>Math.abs(left.c-right.c),hasTag:(unit,tag)=>unit.tags.includes(tag),movementFor:unit=>unit.move
+  });
+  assert.equal(assignments.size,1);
+  assert.equal(assignments.get(3).itemId,"item-a");
+});
+
+test("large formations assign at most two seekers to distinct temporary items", () => {
+  const units=Array.from({length:6},(_,index)=>({
+    id:index+1,birth:index+1,owner:1,cell:{r:0,c:index},dead:false,resource:false,
+    move:4,attack:1,ai:"expand",actionLogic:"item",tags:[]
+  }));
+  const items=Array.from({length:3},(_,index)=>({
+    id:`item-${index}`,typeId:"ink-bottle",cell:{r:0,c:7+index*2},claimantUnitId:null,claimOwner:0
+  }));
+  const assignments=GameSpiritActionPolicy.assignItemSeekers({units,temporaryItems:items}, {
+    distance:(left,right)=>Math.abs(left.c-right.c),hasTag:(unit,tag)=>unit.tags.includes(tag),movementFor:unit=>unit.move
+  });
+  assert.equal(assignments.size,2);
+  assert.equal(new Set([...assignments.values()].map(intent=>intent.itemId)).size,2);
+});
+
+test("an existing item claimant keeps the task while traps, resources and distant spirits are excluded", () => {
+  const item={id:"held",typeId:"ink-bottle",cell:{r:0,c:4},claimantUnitId:2,claimOwner:1};
+  const units=[
+    {id:1,birth:1,owner:1,cell:{r:0,c:3},dead:false,resource:false,move:3,ai:"item",tags:["陷阱"]},
+    {id:2,birth:2,owner:1,cell:{r:0,c:4},dead:false,resource:true,move:0,ai:"avoid",tags:[]},
+    {id:3,birth:3,owner:1,cell:{r:0,c:30},dead:false,resource:false,move:2,ai:"item",tags:[]}
+  ];
+  const assignments=GameSpiritActionPolicy.assignItemSeekers({units,temporaryItems:[item]}, {
+    distance:(left,right)=>Math.abs(left.c-right.c),hasTag:(unit,tag)=>unit.tags.includes(tag),movementFor:unit=>unit.move
+  });
+  assert.deepEqual([...assignments.keys()],[2]);
+  assert.equal(assignments.get(2).holding,true);
+});
+
+test("lethal combat outranks an unclaimed temporary item task", () => {
+  const unit={id:1,owner:1,cell:{r:0,c:0},actionLogic:"item",ai:"expand"};
+  const intent={item:{id:"item",typeId:"weapon-module",cell:{r:0,c:2}},holding:false,value:9};
+  const decision=GameSpiritActionPolicy.scorePlan({
+    unit,plan:{cell:{r:0,c:1}},intent,baseScore:[99],distance:(left,right)=>Math.abs(left.c-right.c),
+    metrics:{attack:{kill:1,survive:1,netDamage:3},enemyIsClose:false,threatMargin:2}
+  });
+  assert.equal(decision.score[0],7);
+  assert.equal(decision.reason,"击杀机会");
+  assert.equal(decision.itemDominant,false);
+});
+
+test("relic mechanism registry exposes exactly twenty-five data-driven hooks", () => {
+  assert.equal(GameRelicMechanismSystem.HOOKS.length,25);
+  assert.equal(new Set(GameRelicMechanismSystem.HOOKS).size,25);
+  for(const id of ["battleStart","eventResolved","shopPurchase","temporaryItemCap","temporaryItemOpeningSpawn","settlement"]){
+    assert.ok(GameRelicMechanismSystem.HOOKS.includes(id));
+  }
+});
+
+test("relic hooks raise the temporary item cap and place a fixed beast item on the enemy half", () => {
+  const relicHooks=GameRelicMechanismSystem.compile([{
+    id:"sealed-beast-key",level:1,hooks:{
+      temporaryItemCap:{operation:"add",value:2},
+      temporaryItemOpeningSpawn:{typeId:"release-beast",half:"enemy",position:"center",count:1}
+    }
+  }]);
+  const cells=Array.from({length:180},(_,index)=>({r:Math.floor(index/60),c:index%60,ground:null,well:null,mapItem:null,crystal:false,spellBlocked:false}));
+  const battle={
+    round:0,rng:()=>.25,cells,wells:[],units:[],player:{},enemy:{},
+    outerEffects:{relicHooks},temporaryItems:[],isBoss:false,isElite:false
+  };
+  GameMapItemSystem.initialize(battle,battle.rng,{distance:(left,right)=>Math.abs(left.r-right.r)+Math.abs(left.c-right.c)});
+  assert.equal(battle.mapItemState.activeCap,5);
+  assert.equal(battle.temporaryItems.length,1);
+  assert.equal(battle.temporaryItems[0].typeId,"release-beast");
+  assert.ok(battle.temporaryItems[0].cell.c>=30);
+});
+
+test("temporary item spawn count never exceeds its relic-adjusted active cap", () => {
+  const relicHooks=GameRelicMechanismSystem.compile([{id:"narrow-field",hooks:{temporaryItemCap:{operation:"set",value:1}}}]);
+  const cells=Array.from({length:180},(_,index)=>({r:Math.floor(index/60),c:index%60,ground:null,well:null,mapItem:null,crystal:false,spellBlocked:false}));
+  const battle={round:5,rng:()=>.1,cells,wells:[],units:[],player:{},enemy:{},outerEffects:{relicHooks},isBoss:false,isElite:false};
+  const distance=(left,right)=>Math.abs(left.r-right.r)+Math.abs(left.c-right.c);
+  GameMapItemSystem.initialize(battle,battle.rng,{distance});
+  GameMapItemSystem.spawn(battle,{playerArea:1000,enemyArea:200,total:1800,distance},battle.rng);
+  assert.equal(battle.temporaryItems.length,1);
+  GameMapItemSystem.spawn(battle,{playerArea:1000,enemyArea:200,total:1800,distance},battle.rng);
+  assert.equal(battle.temporaryItems.length,1);
+  assert.equal(battle.mapItemState.waitingForSlot,true);
+  assert.equal(battle.mapItemState.nextSpawnRound,null);
+});
+
+test("a full temporary item field waits for one item to be consumed before scheduling one replacement", () => {
+  const relicHooks=GameRelicMechanismSystem.compile([{id:"single-slot",hooks:{temporaryItemCap:{operation:"set",value:1}}}]);
+  const cells=Array.from({length:180},(_,index)=>({r:Math.floor(index/60),c:index%60,ground:null,well:null,mapItem:null,crystal:false,spellBlocked:false}));
+  const battle={round:5,rng:()=>.1,cells,wells:[],units:[],player:{},enemy:{},outerEffects:{relicHooks},isBoss:false,isElite:false};
+  const distance=(left,right)=>Math.abs(left.r-right.r)+Math.abs(left.c-right.c);
+  GameMapItemSystem.initialize(battle,battle.rng,{distance});
+  GameMapItemSystem.spawn(battle,{playerArea:1000,enemyArea:200,total:1800,distance},battle.rng);
+  const item=battle.temporaryItems[0];
+  item.required=1;
+  const unit={id:99,owner:1,birth:1,cell:item.cell,dead:false,tags:[]};
+  battle.units=[unit,...Array.from({length:5},(_,index)=>({id:200+index,neutralBeast:true,dead:false,tags:[],cell:cells[120+index]}))];
+  const activated=GameMapItemSystem.advanceClaims(battle,{distance,hasTag:(entity,tag)=>entity.tags.includes(tag)});
+  assert.equal(activated.length,1);
+  assert.equal(battle.temporaryItems.length,0);
+  assert.equal(battle.mapItemState.pendingReplacement,true);
+  assert.equal(battle.mapItemState.nextSpawnRound,8);
+  assert.equal(GameMapItemSystem.due(battle),false);
+  battle.round=8;
+  assert.equal(GameMapItemSystem.due(battle),true);
+  GameMapItemSystem.spawn(battle,{playerArea:1000,enemyArea:200,total:1800,distance},battle.rng);
+  assert.equal(battle.temporaryItems.length,1);
+  assert.equal(battle.mapItemState.pendingReplacement,false);
+  assert.equal(battle.mapItemState.waitingForSlot,true);
+  assert.equal(battle.units.filter(candidate=>candidate.neutralBeast).length,5);
+});
+
+test("odd temporary item spawns favor the disadvantaged half", () => {
+  const lowRoll=()=>.1;
+  assert.deepEqual(GameMapItemSystem.ownersForCount(1,300,700,lowRoll),[1]);
+  const owners=GameMapItemSystem.ownersForCount(3,800,200,lowRoll);
+  assert.equal(owners.filter(owner=>owner===2).length,2);
+  assert.equal(owners.filter(owner=>owner===1).length,1);
+});
+
+test("a non-trap spirit activates a temporary item after three continuous rounds", () => {
+  const cell={r:0,c:0,mapItem:null},unit={id:7,owner:1,birth:1,cell:{r:0,c:1},dead:false,tags:[]};
+  const item={id:"item",typeId:"ink-bottle",cell,claimantUnitId:null,claimOwner:0,progress:0,required:3};
+  cell.mapItem=item;
+  const battle={temporaryItems:[item],units:[unit]};
+  const context={distance:(left,right)=>Math.abs(left.c-right.c),hasTag:(entity,tag)=>entity.tags.includes(tag)};
+  assert.deepEqual(GameMapItemSystem.advanceClaims(battle,context),[]);
+  assert.deepEqual(GameMapItemSystem.advanceClaims(battle,context),[]);
+  const activated=GameMapItemSystem.advanceClaims(battle,context);
+  assert.equal(activated[0].unit,unit);
+  assert.equal(battle.temporaryItems.length,0);
+  assert.equal(cell.mapItem,null);
+});
+
+test("trap spirits cannot occupy temporary items", () => {
+  const item={id:"item",typeId:"ink-bottle",cell:{r:0,c:0},claimantUnitId:null,claimOwner:0,progress:0,required:3};
+  const battle={temporaryItems:[item],units:[{id:1,owner:1,birth:1,cell:{r:0,c:1},dead:false,tags:["陷阱"]}]};
+  const activated=GameMapItemSystem.advanceClaims(battle,{
+    distance:(left,right)=>Math.abs(left.c-right.c),hasTag:(entity,tag)=>entity.tags.includes(tag)
+  });
+  assert.deepEqual(activated,[]);
+  assert.equal(item.progress,0);
+});
+
+test("discard selection excludes the played and protected cards and commits exactly once", () => {
+  const source={id:1,name:"使用牌",priority:0,order:0};
+  const low={id:2,name:"低优先级",priority:1,order:1};
+  const high={id:3,name:"高优先级",priority:8,order:2};
+  const protectedCard={id:4,name:"保护牌",priority:9,order:3,protected:true};
+  const side={hand:[source,low,high,protectedCard],discard:[]};
+  const rule=GameDiscardSelectionSystem.ruleFor({name:"测试牌",discardRule:{count:1,reason:"测试"}});
+  assert.deepEqual(GameDiscardSelectionSystem.candidates(side,source,rule),[low,high]);
+  assert.deepEqual(GameDiscardSelectionSystem.choose(side,source,rule),[high]);
+  assert.equal(GameDiscardSelectionSystem.validate(side,source,rule,[source]),false);
+  assert.deepEqual(GameDiscardSelectionSystem.commit(side,source,rule,[high]),[high]);
+  assert.deepEqual(side.hand,[source,low,protectedCard]);
+  assert.deepEqual(side.discard,[high]);
+});
+
+test("conditional discard rules only activate for matching card targets", () => {
+  const def={name:"系统维护",discardRule:{count:1,condition:"targetResource"}};
+  assert.equal(GameDiscardSelectionSystem.ruleFor(def,{targetEntity:{resource:false}}),null);
+  assert.equal(GameDiscardSelectionSystem.ruleFor(def,{targetEntity:{resource:true}}).count,1);
 });
 
 test("expired flight retries landing when the ground layer is temporarily full", () => {
@@ -91,6 +350,294 @@ test("20735 registers one character and a complete 17-card deck", () => {
   assert.equal(module.cards.filter(card => card.type === "资源书灵").length, 4);
   assert.equal(module.cards.at(-1).name, "超维归档：奇点");
   module.cards.forEach(card => assert.ok(GameEffectRegistry.has(card.effectId), card.effectId));
+});
+
+test("Alisa registers the 17-card deck and every card effect", () => {
+  const module=GameContentModules.characters.find(entry=>entry.role.id==="alisa");
+  assert.ok(module);
+  assert.equal(module.cards.length,17);
+  assert.equal(new Set(module.cards.map(card=>card.name)).size,17);
+  assert.equal(module.cards.filter(card=>card.type==="资源书灵").length,4);
+  module.cards.forEach(card=>assert.ok(GameEffectRegistry.has(card.effectId),card.effectId));
+});
+
+test("Alisa string puppet damages, binds, and stops an entering enemy", () => {
+  const puppet={id:1,owner:1,cell:{x:0}};
+  const enemy={id:2,owner:2,cell:{x:1},dead:false};
+  const event={stopMovement:false},calls=[];
+  const api={
+    distance:()=>1,
+    damage:(...args)=>calls.push(["damage",...args]),
+    applyStatus:(...args)=>calls.push(["status",...args]),
+    notifyControl:(...args)=>calls.push(["control",...args])
+  };
+  GameEffectRegistry.invoke("alisa.string-puppet","enemyEntered",{unit:puppet,enemy,event,api});
+  assert.equal(puppet.revealed,true);
+  assert.equal(event.stopMovement,true);
+  assert.deepEqual(calls.map(call=>call[0]),["damage","status","control"]);
+  assert.equal(calls[1][2],"alisa.bound");
+});
+
+test("Alisa resource spirits follow every documented production and leaving hook", () => {
+  const unit={id:1,owner:1,name:"资源书灵",cell:{r:2,c:2}};
+  const side={alisaControlEvents:1};
+  const calls=[];
+  const api={
+    gainInk:(...args)=>calls.push(["ink",...args]),
+    assimilateNeutralEdges:(...args)=>calls.push(["assimilate",...args]),
+    summonStringPuppet:(...args)=>calls.push(["puppet",...args])
+  };
+  GameEffectRegistry.invoke("alisa.greedy-bank","turnStart",{unit,side,api});
+  GameEffectRegistry.invoke("alisa.greedy-bank","turnEnd",{unit,side,api});
+  GameEffectRegistry.invoke("alisa.toxic-spindle","turnEnd",{unit,side,api});
+  GameEffectRegistry.invoke("alisa.molting-box","summon",{unit,side,api});
+  GameEffectRegistry.invoke("alisa.molting-box","leaving",{unit,side,api});
+  assert.deepEqual(calls.filter(call=>call[0]==="ink").map(call=>call[2]),[2,2,2,2,2]);
+  assert.deepEqual(calls.find(call=>call[0]==="assimilate"),["assimilate",1,2]);
+  assert.deepEqual(calls.find(call=>call[0]==="puppet"),["puppet",1,unit.cell]);
+});
+
+test("Alisa marionette dancer cannot attack and reduces adjacent movement to at least one", () => {
+  const unit={owner:1},enemy={move:2,permanentMove:0,bonusMove:0,effectMove:0};
+  const api={distance:()=>1};
+  GameEffectRegistry.invoke("alisa.marionette-dancer","enemyBeforeUnitAct",{unit,enemy,api});
+  assert.equal(enemy.effectMove,-1);
+  assert.equal(GameEffectRegistry.invoke("alisa.marionette-dancer","preventAttack",{unit,api}),true);
+});
+
+test("Alisa iron maiden damages, binds, consumes durability, and stops movement", () => {
+  const unit={owner:1,hp:1,revealed:false},enemy={dead:false},event={stopMovement:false};
+  const calls=[];
+  const api={
+    distance:()=>1,
+    damage:(...args)=>calls.push(["damage",...args]),
+    applyStatus:(...args)=>calls.push(["status",...args]),
+    notifyControl:(...args)=>calls.push(["control",...args]),
+    destroy:(...args)=>calls.push(["destroy",...args])
+  };
+  GameEffectRegistry.invoke("alisa.iron-maiden","enemyEntered",{unit,enemy,event,api});
+  assert.equal(unit.revealed,true);
+  assert.equal(unit.hp,0);
+  assert.equal(event.stopMovement,true);
+  assert.deepEqual(calls.map(call=>call[0]),["damage","status","control","destroy"]);
+});
+
+test("Alisa dollhouse swaps once without recursively triggering entry hooks", () => {
+  const unit={owner:1,hp:3,revealed:false},enemy={dead:false},event={stopMovement:false};
+  const calls=[];
+  const api={
+    distance:()=>1,
+    swap:(...args)=>{calls.push(["swap",...args]);return true},
+    applyStatus:(...args)=>calls.push(["status",...args]),
+    destroy:()=>{throw new Error("dollhouse should survive")}
+  };
+  GameEffectRegistry.invoke("alisa.dollhouse","enemyEntered",{unit,enemy,event,api});
+  assert.equal(event.stopMovement,true);
+  assert.equal(calls.filter(call=>call[0]==="swap").length,1);
+  assert.equal(calls[0][3].triggerEntries,false);
+  assert.equal(calls[0][3].controlKind,"trap");
+  assert.equal(calls[1][2],"alisa.miniature");
+});
+
+test("Alisa toy curse suppresses a unit for three actions and restores its durability cap", () => {
+  const unit={attack:3,bonusAttack:0,effectAttack:0,move:4,permanentMove:0,bonusMove:0,effectMove:0,
+    paint:2,effectPaint:0,maxHp:7,hp:6};
+  GameStatusSystem.apply(unit,"alisa.toy");
+  assert.equal(unit.maxHp,1);
+  assert.equal(unit.hp,1);
+  assert.equal(unit.suppressEffects,true);
+  for(let action=0;action<3;action++){
+    unit.effectAttack=0;unit.effectMove=0;unit.effectPaint=0;
+    GameStatusSystem.invoke(unit,"beforeAction",{movementBeforeStatus:4,paintBeforeStatus:2});
+    assert.equal(unit.effectAttack,-3);
+    assert.equal(unit.effectMove,0);
+    assert.equal(unit.effectPaint,-2);
+    GameStatusSystem.invoke(unit,"afterAction");
+  }
+  assert.equal(GameStatusSystem.has(unit,"alisa.toy"),false);
+  assert.equal(unit.maxHp,7);
+  assert.equal(unit.suppressEffects,false);
+});
+
+test("Alisa ticket machine charges once for each control event", () => {
+  const unit={id:7,owner:1},enemy={id:8,dead:false},event={ticketClaims:new Set()};
+  let damage=0,ink=0;
+  const api={damage:()=>damage++,gainInk:()=>ink++};
+  GameEffectRegistry.invoke("alisa.ticket-machine","enemyControlled",{unit,enemy,event,api});
+  GameEffectRegistry.invoke("alisa.ticket-machine","enemyControlled",{unit,enemy,event,api});
+  assert.equal(damage,1);
+  assert.equal(ink,1);
+});
+
+test("Alisa marionette twins only summon one copy", () => {
+  const source = {id: 1, owner: 1, cell: {r: 2, c: 2}};
+  const copy = {id: 2, owner: 1, copyOf: source.id};
+  let summons = 0;
+  const api = {
+    neighbors: () => [{r: 2, c: 3}],
+    canSummonToken: () => true,
+    summonCopy: () => { summons++; return copy; }
+  };
+  GameEffectRegistry.invoke("alisa.marionette-twins", "summon", {unit: source, api});
+  assert.equal(summons, 1);
+  assert.equal(source.twinId, copy.id);
+  GameEffectRegistry.invoke("alisa.marionette-twins", "summon", {unit: copy, api});
+  assert.equal(summons, 1);
+});
+
+test("Alisa marionette twins prefer maximum separation without exceeding five cells", () => {
+  const source={id:1,owner:1,twinId:2,cell:{r:0,c:0}};
+  const copy={id:2,owner:1,twinId:1,cell:{r:0,c:1}};
+  const api={
+    units:()=>[source,copy],
+    distance:(first,second)=>Math.abs(first.c-second.c)
+  };
+  const score=cell=>GameEffectRegistry.invoke("alisa.marionette-twins","planScore",{
+    unit:source,plan:{cell},api
+  });
+  assert.deepEqual(score({r:0,c:6}),[1,5]);
+  assert.deepEqual(score({r:0,c:5}),[1,4]);
+  assert.deepEqual(score({r:0,c:7}),[0,5]);
+});
+
+test("Alisa jack box paints and pushes every nearby unit only when destroyed", () => {
+  const unit={id:1,owner:1},near={id:2,dead:false},far={id:3,dead:false};
+  const calls=[];
+  const api={
+    paintArea:(...args)=>calls.push(["paint",...args]),
+    units:()=>[unit,near,far],
+    distance:(_unit,other)=>other===near?1:3,
+    pushAway:(...args)=>calls.push(["push",...args])
+  };
+  GameEffectRegistry.invoke("alisa.jack-box","leaving",{unit,death:false,api});
+  assert.equal(calls.length,0);
+  GameEffectRegistry.invoke("alisa.jack-box","leaving",{unit,death:true,api});
+  assert.deepEqual(calls.map(call=>call[0]),["paint","push"]);
+  assert.equal(calls[1][1],near);
+  assert.equal(calls[1][3],2);
+});
+
+test("Alisa blind snake guard marks every successfully painted cell as poisonous", () => {
+  const cell={};
+  GameEffectRegistry.invoke("alisa.blind-snake-guard","painted",{unit:{owner:2},cell});
+  assert.equal(cell.poisonOwner,2);
+});
+
+test("Alisa ouroboros immunity and trap consumption apply the full growth and pull effect", () => {
+  const unit={owner:1,maxHp:8,hp:6},blocker={dead:false},enemies=[{id:1},{id:2}];
+  const calls=[];
+  const api={
+    hasTag:(_target,tag)=>tag==="道具",
+    remove:(...args)=>calls.push(["remove",...args]),
+    units:owner=>owner===2?enemies:[],enemyOwner:()=>2,
+    moveToward:(...args)=>calls.push(["pull",...args])
+  };
+  assert.equal(GameEffectRegistry.invoke("alisa.ouroboros","forcedMoveImmune",{unit,api}),true);
+  assert.equal(GameEffectRegistry.invoke("alisa.ouroboros","instantKillImmune",{unit,api}),true);
+  assert.equal(GameEffectRegistry.invoke("alisa.ouroboros","canEnterOccupied",{unit,blocker,api}),true);
+  assert.equal(GameEffectRegistry.invoke("alisa.ouroboros","enterOccupied",{unit,blocker,api}),true);
+  assert.equal(unit.maxHp,10);
+  assert.equal(unit.hp,8);
+  assert.equal(calls.filter(call=>call[0]==="pull").length,2);
+  assert.deepEqual(calls[0],["remove",blocker,false,{suppressLeaving:true}]);
+});
+
+test("Alisa snake kiss attacks the nearest legal friendly target", () => {
+  const enemy={id:1,owner:2,birth:1},flying={id:2,owner:2,birth:2},ground={id:3,owner:2,birth:3};
+  const calls=[];
+  const api={
+    asUnit:target=>target,
+    units:()=>[enemy,flying,ground],
+    canForceCombat:(_attacker,target)=>target===ground,
+    distance:(_attacker,target)=>target===ground?1.1:1,
+    forceCombat:(...args)=>{calls.push(["combat",...args]);return true},
+    damage:(...args)=>calls.push(["damage",...args]),
+    notifyControl:(...args)=>calls.push(["control",...args])
+  };
+  GameEffectRegistry.invoke("alisa.snake-kiss","play",{owner:1,target:enemy,api});
+  assert.deepEqual(calls.map(call=>call[0]),["combat","control"]);
+  assert.deepEqual(calls[0].slice(1),[enemy,ground]);
+});
+
+test("Alisa snake kiss self-damages when no friendly target can legally be attacked", () => {
+  const enemy={id:1,owner:2,birth:1},ally={id:2,owner:2,birth:2};
+  const calls=[];
+  const api={
+    asUnit:target=>target,units:()=>[enemy,ally],canForceCombat:()=>false,distance:()=>1,
+    forceCombat:()=>{throw new Error("illegal combat must not start")},
+    damage:(...args)=>calls.push(["damage",...args]),
+    notifyControl:(...args)=>calls.push(["control",...args])
+  };
+  GameEffectRegistry.invoke("alisa.snake-kiss","play",{owner:1,target:enemy,api});
+  assert.deepEqual(calls,[
+    ["damage",enemy,1,enemy],
+    ["control",1,enemy,"status",enemy]
+  ]);
+});
+
+test("Alisa graft swap only skips the enemy action after a successful exchange", () => {
+  const first={},second={skipMoveOnce:false};
+  const api={swap:()=>false};
+  GameEffectRegistry.invoke("alisa.graft-swap","play",{owner:1,target:{first,second},api});
+  assert.equal(second.skipMoveOnce,false);
+  api.swap=()=>true;
+  GameEffectRegistry.invoke("alisa.graft-swap","play",{owner:1,target:{first,second},api});
+  assert.equal(second.skipMoveOnce,true);
+});
+
+test("Alisa guillotine destroys a low-durability target and summons one jack box", () => {
+  const cell={},enemy={hp:2,cell};
+  const calls=[];
+  const api={
+    asUnit:target=>target,effect:()=>false,
+    destroy:target=>calls.push(["destroy",target]),
+    summonCard:(...args)=>calls.push(["summon",...args])
+  };
+  GameEffectRegistry.invoke("alisa.curtain-guillotine","play",{owner:1,target:enemy,api});
+  assert.deepEqual(calls,[["destroy",enemy],["summon",1,"惊吓小丑盒",cell]]);
+});
+
+test("Alisa substitute puppet reflects lethal damage without treating its escape as enemy control", () => {
+  const target={owner:1,tags:["人偶"]},source={owner:2,dead:false},instance={};
+  const calls=[];
+  const api={
+    hasTag:(_target,tag)=>tag==="人偶",consumeReaction:()=>true,units:()=>[],enemyOwner:()=>2,
+    damage:(...args)=>calls.push(["damage",...args]),
+    randomMove:(...args)=>calls.push(["move",...args]),log:(...args)=>calls.push(["log",...args])
+  };
+  const result=GameEffectRegistry.invoke("alisa.substitute-puppet","fatalDamage",{
+    target,amount:4,source,side:{},instance,api
+  });
+  assert.equal(result,true);
+  assert.deepEqual(calls[0],["damage",source,4,target,{noResponse:true}]);
+  assert.deepEqual(calls[1],["move",target]);
+});
+
+test("Alisa puppet curse applies toy status and reports one control event", () => {
+  const enemy={};
+  const calls=[];
+  const api={
+    asUnit:target=>target,
+    applyStatus:(...args)=>calls.push(["status",...args]),
+    notifyControl:(...args)=>calls.push(["control",...args])
+  };
+  GameEffectRegistry.invoke("alisa.puppet-curse","play",{owner:1,target:enemy,api});
+  assert.equal(calls[0][2],"alisa.toy");
+  assert.deepEqual(calls[1],["control",1,enemy,"status",enemy]);
+});
+
+test("Alisa green scale maze only fills originally neutral cells", () => {
+  const neutral = {owner: 0, ground: null, well: null};
+  const friendly = {owner: 1, ground: null, well: null};
+  const puppets = [];
+  const api = {
+    cellsInRadius: () => [neutral, friendly],
+    canSummonToken: () => true,
+    fillNeutralCircle: () => { neutral.owner = 1; },
+    summonStringPuppet: (_owner, cell) => puppets.push(cell)
+  };
+  GameEffectRegistry.invoke("alisa.green-scale-maze", "play", {owner: 1, target: {}, api});
+  assert.deepEqual(puppets, [neutral]);
 });
 
 test("skill archive moves a card into the independent zone and preserves its target", () => {

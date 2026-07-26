@@ -5,24 +5,25 @@
 ========================================================= */
 
 function refillIntents(){
+  const aiContext=GameAIStrategyPlanner.createContext(B.enemy.role,2);
   while(B.intents.length<3){
     const s=B.enemy;
     const reservedIds=new Set(B.intents.map(x=>x.instanceId));
     const reservedSummons=new Set(B.intents
       .filter(x=>x.cardTarget==="summon"&&x.target)
       .map(x=>key(x.target.r,x.target.c)));
-    const candidates=s.hand.filter(x=>!x.archive&&!reservedIds.has(x.id)).map(inst=>{
+    const candidates=s.hand.filter(x=>!x.archive&&!reservedIds.has(x.id)&&getDef(x).target!=="reaction").map(inst=>{
       const d=getDef(inst);
-      const play=CardAI.bestPlay(d,2,reservedSummons);
+      const play=GameAIStrategyPlanner.bestPlay(s.role,d,2,reservedSummons,aiContext);
       return {inst,d,target:play?.target,play,valid:!!play};
     });
     if(!candidates.length)break;
     const viable=candidates.filter(x=>x.valid);
-    viable.sort((a,b)=>CardAI.compareImpact(a.play,b.play)||
-      a.inst.priority-b.inst.priority||a.inst.order-b.inst.order);
+    viable.sort((a,b)=>GameAIStrategyPlanner.compareCandidates(s.role,2,a,b,aiContext));
     const chosen=viable[0]||candidates
       .sort((a,b)=>a.inst.priority-b.inst.priority||a.inst.order-b.inst.order)[0];
     const {inst,d,target}=chosen;
+    const preview=GameIntentPreviewSystem.describe({def:d,target,meaningful:chosen.valid,context:aiContext});
     B.intents.push({
       instanceId:inst.id,
       name:d.name,
@@ -30,17 +31,19 @@ function refillIntents(){
       target,
       targetHint:describeIntentTarget(d,target),
       meaningful:chosen.valid,
+      ...preview,
       ink:-d.cost
     });
   }
 }
 
 function lockIntentTarget(d,owner,reservedSummons=new Set()){
-  return CardAI.bestPlay(d,owner,reservedSummons)?.target;
+  return GameAIStrategyPlanner.bestPlay(side(owner).role,d,owner,reservedSummons)?.target;
 }
 
 function refreshSummonIntents(){
   const reservedSummons=new Set();
+  const aiContext=GameAIStrategyPlanner.createContext(B.enemy.role,2);
   for(const intent of B.intents){
     if(intent.cardTarget!=="summon")continue;
     const inst=B.enemy.hand.find(instance=>instance.id===intent.instanceId);
@@ -49,10 +52,11 @@ function refreshSummonIntents(){
     const currentValid=!!d&&!!intent.target&&!reservedSummons.has(currentKey)&&
       validateLockedIntent(d,2,intent.target);
     if(!currentValid){
-      const play=d&&CardAI.bestPlay(d,2,reservedSummons);
+      const play=d&&GameAIStrategyPlanner.bestPlay(B.enemy.role,d,2,reservedSummons,aiContext);
       intent.target=play?.target;
       intent.meaningful=!!play;
       intent.targetHint=describeIntentTarget(d||{target:"summon"},intent.target);
+      Object.assign(intent,GameIntentPreviewSystem.describe({def:d,target:intent.target,meaningful:intent.meaningful,context:aiContext}));
     }
     if(intent.target)reservedSummons.add(key(intent.target.r,intent.target.c));
   }
@@ -71,6 +75,7 @@ function describeIntentTarget(d,target){
   if(d.target==="summon")return `召唤至 ${target.r},${target.c}`;
   if(d.name==="精准俯冲")return `${target.unit.name} → ${target.cell.r},${target.cell.c}`;
   if(d.name==="逻辑重构")return `${target.first.name} ↔ ${target.second.name}`;
+  if(d.name==="移花接木")return `${target.first.name} ↔ ${target.second.name}`;
   if(target?.id)return `${target.name}（${target.cell.r},${target.cell.c}）`;
   if(target?.r!==undefined)return `区域 ${target.r},${target.c}`;
   return "锁定目标";
@@ -94,13 +99,21 @@ function validateLockedIntent(d,owner,target){
 }
 
 async function enemyAction(){
+  try{
+    performEnemyAction();
+  }catch(error){
+    reportTurnError("敌方操作阶段",error);
+  }
+  await resolveTurn(2);
+}
+
+function performEnemyAction(){
   refreshSummonIntents();
-  if(await tryEnemySkill())return;
+  if(tryEnemySkill())return;
   const intent=B.intents.shift();
   const s=B.enemy;
   if(!intent){
     addLog("敌人没有可执行意图，结束回合。","e");
-    await resolveTurn(2);
     return;
   }
   const inst=s.hand.find(x=>x.id===intent.instanceId);
@@ -109,16 +122,23 @@ async function enemyAction(){
     enemySacrifice();
     enemySacrifice();
     refillIntents();
-    await resolveTurn(2);
     return;
   }
 
   const d=getDef(inst);
   const target=intent.target;
+  const discardRule=discardRuleForCard(d,target);
+  const discardInstances=discardRule?GameDiscardSelectionSystem.choose(s,inst,discardRule):[];
+  const canDiscard=!discardRule||GameDiscardSelectionSystem.validate(s,inst,discardRule,discardInstances);
 
-  if(intent.meaningful&&s.ink>=d.cost&&validateLockedIntent(d,2,target)){
+  if(intent.meaningful&&s.ink>=d.cost&&validateLockedIntent(d,2,target)&&canDiscard){
     payInk(s,d.cost);
-    removeHandCard(s,inst);s.discard.push(inst);drawTo(s,5);
+    removeHandCard(s,inst);s.discard.push(inst);
+    if(discardRule){
+      const discarded=GameDiscardSelectionSystem.commit(s,inst,discardRule,discardInstances);
+      discarded.forEach(instance=>addLog(`敌人因${discardRule.reason}弃置「${instance.name}」。`,"s"));
+    }
+    drawTo(s,5);
     markCardPlayed(s,d);
     executeCard(d,2,target,{sourceInstance:inst});
     refundSpellSystems(2,d);
@@ -130,34 +150,29 @@ async function enemyAction(){
   }
 
   refillIntents();
-  await resolveTurn(2);
 }
 
-async function tryEnemySkill(){
+function tryEnemySkill(){
   const s=B.enemy,skill=roleDef(s.role)?.skill,handler=skill&&ROLE_SKILLS[skill.id];
   if(!handler||s.skillCd>0)return false;
   if(skill.id==="archive"){
-    if(!shouldEnemyArchive(B.global))return false;
     const plan=createArchiveAiPlan(s);
-    if(!plan||!handler.execute(plan,s))return false;
+    if(!GameAIStrategyPlanner.shouldUseSkill(s.role,2,{skill,plan})||!handler.execute(plan,s))return false;
     s.skillCd=skill.cooldown;
     B.intents=B.intents.filter(intent=>intent.instanceId!==plan.instance.id);
     drawTo(s,5);
     refillIntents();
     addLog(`敌人按优先级归档「${plan.def.name}」，并锁定发动目标。`,"e");
-    await resolveTurn(2);
     return true;
   }
   if(!handler.aiTarget)return false;
   const target=handler.aiTarget(s);
   if(!target)return false;
-  const shouldUse=B.global%4===1;
-  if(!shouldUse||!handler.execute(target,s))return false;
+  if(!GameAIStrategyPlanner.shouldUseSkill(s.role,2,{skill,target})||!handler.execute(target,s))return false;
   s.skillCd=skill.cooldown;
   B.intents=B.intents.filter(intent=>intent.instanceId!==target.id);
   refillIntents();
   addLog(`敌人使用角色技能「${skill.name}」。`,"e");
-  await resolveTurn(2);
   return true;
 }
 
@@ -165,8 +180,8 @@ function enemySacrifice(preferred=null){
   const s=B.enemy;
   const reservedIds=new Set(B.intents.map(x=>x.instanceId));
   let inst=preferred&&s.hand.includes(preferred)?preferred:
-    [...s.hand].filter(x=>!x.protected&&!x.archive&&!reservedIds.has(x.id))
-      .sort((a,b)=>b.priority-a.priority||b.order-a.order)[0];
+    GameAIStrategyPlanner.sacrificeCandidates(s.role,2,
+      s.hand.filter(x=>!x.protected&&!x.archive&&!reservedIds.has(x.id)))[0];
   if(!inst)return;
   removeHandCard(s,inst);s.discard.push(inst);
   gainInk(s,1,"牺牲");
@@ -175,7 +190,7 @@ function enemySacrifice(preferred=null){
   drawTo(s,5);
 }
 
-async function frenzyAction(){
+function performFrenzyAction(){
   const s=B.player;
   const skill=roleDef(s.role)?.skill,handler=skill&&ROLE_SKILLS[skill.id];
   if(skill?.id==="archive"&&handler&&s.skillCd<=0){
@@ -184,29 +199,36 @@ async function frenzyAction(){
       s.skillCd=skill.cooldown;
       drawTo(s,5);
       addLog(`狂热按优先级归档「${plan.def.name}」，并锁定发动目标。`,"p");
-      await resolveTurn(1);
-      return;
+      return true;
     }
   }
-  const plays=s.hand.filter(inst=>!inst.archive&&s.ink>=getDef(inst).cost).map(inst=>{
-    const d=getDef(inst),play=CardAI.bestPlay(d,1);
-    return {inst,d,play};
-  }).filter(x=>x.play);
-  plays.sort((a,b)=>CardAI.compareImpact(a.play,b.play)||
-    a.inst.priority-b.inst.priority||a.inst.order-b.inst.order);
-  const chosen=plays[0];
+  const chosen=GameFrenzyPlanner.choosePlay(s.hand,inst=>{
+    if(inst.archive)return null;
+    const d=getDef(inst);
+    if(s.ink<d.cost)return null;
+    const play=CardAI.bestPlay(d,1);
+    if(!play||!validateTarget(d,1,play.target))return null;
+    const discardRule=play?discardRuleForCard(d,play.target):null;
+    const discardInstances=discardRule?GameDiscardSelectionSystem.choose(s,inst,discardRule):[];
+    const canDiscard=!discardRule||GameDiscardSelectionSystem.validate(s,inst,discardRule,discardInstances);
+    return canDiscard?{inst,d,play,discardRule,discardInstances}:null;
+  });
 
   if(chosen){
-    const {inst:playable,d,play}=chosen,target=play.target;
+    const {inst:playable,d,play,discardRule,discardInstances}=chosen,target=play.target;
     payInk(s,d.cost);
-    removeHandCard(s,playable);s.discard.push(playable);drawTo(s,5);
+    removeHandCard(s,playable);s.discard.push(playable);
+    if(discardRule){
+      const discarded=GameDiscardSelectionSystem.commit(s,playable,discardRule,discardInstances);
+      discarded.forEach(instance=>addLog(`玩家因${discardRule.reason}弃置「${instance.name}」。`,"s"));
+    }
+    drawTo(s,5);
     markCardPlayed(s,d);
     executeCard(d,1,target,{sourceInstance:playable});
     refundSpellSystems(1,d);
     addLog(`狂热自动打出「${d.name}」。`,"p");
   }else{
-    const candidates=[...s.hand].filter(x=>!x.protected&&!x.archive)
-      .sort((a,b)=>b.priority-a.priority||b.order-a.order);
+    const candidates=GameFrenzyPlanner.sacrificeCandidates(s.hand);
     if(candidates[0]){
       for(let i=0;i<2&&candidates[i];i++){
         const x=candidates[i];
@@ -218,11 +240,22 @@ async function frenzyAction(){
       }
     }else addLog("狂热没有可出牌或可牺牲卡，直接结束回合。","s");
   }
+  return true;
+}
+
+async function frenzyAction(){
+  try{
+    performFrenzyAction();
+  }catch(error){
+    reportTurnError("狂热自动出牌",error);
+    addLog("狂热自动出牌发生异常，本次行动已跳过并继续结算。","s");
+    B.selected=null;B.targetStep=0;B.targetData=null;
+  }
   await resolveTurn(1);
 }
 
 function findAutoTarget(d,owner){
-  return CardAI.bestPlay(d,owner)?.target;
+  return GameAIStrategyPlanner.bestPlay(side(owner).role,d,owner)?.target;
 }
 
 window.GameOpponentIntentRules=Object.freeze({shouldEnemyArchive});

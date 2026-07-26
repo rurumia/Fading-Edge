@@ -9,6 +9,7 @@ async function unitAct(u){
   u.lastLanded=false;
   u.halfDamage=false;
   u.effectMove=0;u.effectAttack=0;u.effectPaint=0;
+  invokeAllUnitEffects(enemyOf(u.owner),"enemyBeforeUnitAct",{enemy:u,event:{}});
   invokeUnitEffect(u,"beforeUnitAct");
   GameStatusSystem.invoke(u,"beforeAction",{
     api:GAME_API,
@@ -36,14 +37,14 @@ async function unitAct(u){
 
   if(u.skipMoveOnce){u.skipMoveOnce=false;u.rooted=true}
   if(u.rooted||movementFor(u)<=0){
-    if(u.height===1&&effectivePaint(u)>0)paintUnitCell(u,u.cell);
+    if(u.height===1&&effectivePaint(u)>0&&!u.neutralBeast)paintUnitCell(u,u.cell);
     attackAdjacent(u);
     u.silencedOnce=false;
     return;
   }
 
   const plan=planSpiritAction(u);
-  if(plan.path.length===0&&u.height===1&&effectivePaint(u)>0)paintUnitCell(u,u.cell);
+  if(plan.path.length===0&&u.height===1&&effectivePaint(u)>0&&!u.neutralBeast)paintUnitCell(u,u.cell);
   let allowedSteps=plan.path.length;
   const actionDuration=Math.max(350,Math.min(1400,plan.path.length/5*1000))/B.speed;
   const guidePoints=[u.cell,...plan.path].map(GameBattlefieldAdapter.cellToWorld);
@@ -68,7 +69,8 @@ async function unitAct(u){
         u._displayPosition=segment.points[0];
         if(typeof playUnitAnimation==="function")playUnitAnimation(u,u.height===2?"fly":"move");
       }
-      moveUnit(u,next,{continuousPaint:false});
+      moveUnit(u,next,{continuousPaint:false,paint:!u.neutralBeast});
+      if(u._movementStopped){delete u._movementStopped;allowedSteps=step+1}
       const revealPaint=progress=>{
         const globalProgress=motion.length?(traversedMotion+segment.length*progress)/motion.length:1;
         while(revealedPaint<paintOperations.length&&paintOperations[revealedPaint].progress<=globalProgress+1e-9){
@@ -99,6 +101,7 @@ async function unitAct(u){
   if(continuousEnemyAreaRemoved>0)invokeUnitEffect(u,"paintedArea",{enemyAreaRemoved:continuousEnemyAreaRemoved});
   u.silencedOnce=false;
   }finally{
+    if(!u.dead)resolveEndCellHazards(u);
     if(!u.dead)invokeUnitEffect(u,"afterUnitAct");
     if(!u.dead)GameStatusSystem.invoke(u,"afterAction",{api:GAME_API});
     u.effectMove=0;u.effectAttack=0;u.effectPaint=0;
@@ -107,7 +110,12 @@ async function unitAct(u){
 
 function canEnterCell(u,cell){
   if(!cell)return false;
-  if(u.height===1)return !cell.well&&(!cell.ground||cell.ground===u);
+  if(u.height===1){
+    const footprint=translatedFootprint(u,cell);
+    if(!footprint||footprint.some(part=>part.well||part.mapItem))return false;
+    return footprint.every(part=>!part.ground||part.ground===u||
+      !!invokeUnitEffect(u,"canEnterOccupied",{blocker:part.ground}));
+  }
   return !cell.air||cell.air===u;
 }
 
@@ -147,15 +155,30 @@ function paintFrontierTargets(unit){
 
 function planSpiritAction(u){
   const frontierTargets=paintFrontierTargets(u);
+  const allies=B.units.filter(x=>!x.dead&&x.owner===u.owner&&x!==u);
+  const enemies=B.units.filter(x=>!x.dead&&x.owner!==u.owner);
+  const resourceAllies=allies.filter(x=>x.resource);
+  const strategyId=GameSpiritActionStrategies.normalize(u.actionLogic||u.ai,u.ai);
   const context={
-    enemies:B.units.filter(x=>!x.dead&&x.owner!==u.owner),
+    strategyId,allies,enemies,resourceAllies,
     neutralWells:B.wells.filter(w=>w.owner===0),
     strategicWells:B.wells.filter(w=>w.owner===0||w.owner===u.owner),
+    contestedWells:B.wells.filter(w=>w.owner!==u.owner),
     enemyAreaDistance:buildDistanceField(B.cells.filter(c=>c.owner===enemyOf(u.owner))),
     frontierDistance:buildDistanceField(frontierTargets)
   };
+  context.guardTargets=allies.filter(other=>hasTag(other,"无人机"));
+  if(!context.guardTargets.length)context.guardTargets=resourceAllies.length?resourceAllies:allies;
+  context.supportTargets=allies.filter(other=>other.resource||other.hp<other.maxHp*.6);
+  if(!context.supportTargets.length)context.supportTargets=allies;
+  context.interceptTargets=enemies.filter(enemy=>(u.owner===1?enemy.cell.c<30:enemy.cell.c>=30)||
+    resourceAllies.some(resource=>hexDistance(enemy.cell,resource.cell)<=6));
+  if(!context.interceptTargets.length)context.interceptTargets=enemies;
+  context.itemAssignments=GameSpiritActionPolicy.assignItemSeekers(B,{distance:hexDistance,hasTag,movementFor});
+  context.itemIntent=GameSpiritActionPolicy.intentFor(u,context.itemAssignments);
   context.enemyIsClose=nearestDistance(u.cell,context.enemies)<=10;
   context.seekPaintFrontier=u.height===1&&effectivePaint(u)>0&&movementFor(u)>0&&
+    GameSpiritActionStrategies.definition(strategyId).usesFrontier&&!context.itemIntent&&
     frontierTargets.length>0&&!frontierTargets.some(cell=>
       hexDistance(u.cell,cell)<=paintDetectionRadius(u));
   const base={
@@ -195,12 +218,12 @@ function planSpiritAction(u){
   const selectable=movingCandidates.length?movingCandidates:candidates;
   selectable.sort(compareSpiritPlans);
   const best=selectable[0];
-  best.reason=`${context.seekPaintFrontier?"前线寻路":aiName(u.ai)}评分 ${best.score.join("/")}`;
+  best.reason=context.seekPaintFrontier?"前线寻路":best.policyReason||GameSpiritActionStrategies.definition(strategyId).name;
   return best;
 }
 
 function aiName(ai){
-  return ai==="avoid"?"避战":ai==="aggressive"?"好战":ai==="guard"?"协同":"扩张";
+  return GameSpiritActionStrategies.definition(ai).name;
 }
 
 function scoreSpiritPlan(u,plan,context){
@@ -211,43 +234,50 @@ function scoreSpiritPlan(u,plan,context){
   plan.paintImpact={changed:paintImpact.changeable.length,territory:newPaint,crystalWaste};
   const wellApproach=scoreWellContribution(u,plan.cell,paintCells,context.neutralWells);
   const wellExpansion=scoreWellContribution(u,plan.cell,paintCells,context.strategicWells);
+  const wellControl=scoreWellContribution(u,plan.cell,paintCells,context.contestedWells);
   const attack=selectBestAttack(u,plan.cell,context.enemies);
   plan.attackTarget=attack?.target||null;
-
+  plan.attackPreview=attack;
+  const frontierProgress=distanceProgress(context.frontierDistance,u.cell,plan.cell);
+  const threat=threatMargin(u,plan.cell,context.enemies);
+  const guardDistance=nearestDistance(plan.cell,context.guardTargets);
+  const supportDistance=nearestDistance(plan.cell,context.supportTargets);
+  const interceptDistance=nearestDistance(plan.cell,context.interceptTargets);
+  const interceptAttack=selectBestAttack(u,plan.cell,context.interceptTargets);
+  const metrics={
+    attack,interceptAttack,newPaint,crystalWaste,pathLength:plan.path.length,
+    wellApproach,wellExpansion:Math.max(wellExpansion,wellControl),
+    frontierProgress,threatMargin:threat,enemyIsClose:context.enemyIsClose,
+    areaDistance:context.enemyAreaDistance.get(plan.cell)??99,
+    friendlyArea:plan.cell.owner===u.owner?1:0,
+    depth:(plan.cell.owner===enemyOf(u.owner)?100:0)+(u.owner===1?plan.cell.c:-plan.cell.c),
+    enemyApproach:nearestDistance(u.cell,context.enemies)-nearestDistance(plan.cell,context.enemies),
+    guardTargets:context.guardTargets.length,guardDistance,
+    guardApproach:nearestDistance(u.cell,context.guardTargets)-guardDistance,
+    supportTargets:context.supportTargets.length,supportDistance,
+    supportApproach:nearestDistance(u.cell,context.supportTargets)-supportDistance,
+    interceptDistance,
+    interceptApproach:nearestDistance(u.cell,context.interceptTargets)-interceptDistance,
+    itemAssigned:Boolean(context.itemIntent)
+  };
+  plan.actionMetrics=metrics;
   if(context.seekPaintFrontier){
-    const progress=distanceProgress(context.frontierDistance,u.cell,plan.cell);
     const remaining=context.frontierDistance.get(plan.cell)??99;
-    plan.score=[progress>0?1:0,progress,-remaining,newPaint,attack?1:0,
+    plan.score=[frontierProgress>0?1:0,frontierProgress,-remaining,newPaint,attack?1:0,
       -crystalWaste,-plan.path.length];
-    return plan;
-  }
+  }else plan.score=GameSpiritActionStrategies.score(context.strategyId,metrics);
+  return applyUnitPlanScore(u,plan,context);
+}
 
-  if(u.ai==="avoid"){
-    if(context.enemyIsClose){
-      const margin=threatMargin(u,plan.cell,context.enemies);
-      const areaDistance=context.enemyAreaDistance.get(plan.cell)??99;
-      const frontierProgress=distanceProgress(context.frontierDistance,u.cell,plan.cell);
-      plan.score=[margin>=0?1:0,margin,areaDistance,wellApproach,newPaint,
-        frontierProgress,-crystalWaste,-plan.path.length];
-    }else plan.score=[wellApproach,newPaint,distanceProgress(context.frontierDistance,u.cell,plan.cell),
-      -crystalWaste,-plan.path.length];
-  }else if(u.ai==="aggressive"){
-    const depth=(plan.cell.owner===enemyOf(u.owner)?100:0)+(u.owner===1?plan.cell.c:-plan.cell.c);
-    const enemyApproach=nearestDistance(u.cell,context.enemies)-nearestDistance(plan.cell,context.enemies);
-    const frontierProgress=distanceProgress(context.frontierDistance,u.cell,plan.cell);
-    plan.score=[attack?1:0,attack?attack.kill:enemyApproach,
-      attack?attack.survive:frontierProgress,attack?attack.netDamage:depth,
-      newPaint,-crystalWaste,-plan.path.length];
-  }else if(u.ai==="guard"){
-    const partners=B.units.filter(other=>!other.dead&&other.owner===u.owner&&other!==u&&hasTag(other,"无人机"));
-    const distance=nearestDistance(plan.cell,partners);
-    const approach=nearestDistance(u.cell,partners)-distance;
-    plan.score=[partners.length?1:0,distance<=3?1:0,approach,-distance,newPaint,
-      -crystalWaste,-plan.path.length];
-  }else{
-    plan.score=[newPaint,wellExpansion,distanceProgress(context.frontierDistance,u.cell,plan.cell),
-      -crystalWaste,-plan.path.length];
-  }
+function applyUnitPlanScore(unit,plan,context){
+  const effectScore=invokeUnitEffect(unit,"planScore",{plan,context});
+  if(Array.isArray(effectScore)&&effectScore.length)plan.score=[...effectScore,...plan.score];
+  const decision=GameSpiritActionPolicy.scorePlan({
+    unit,plan,intent:context.itemIntent,baseScore:plan.score,metrics:plan.actionMetrics,
+    distance:hexDistance
+  });
+  plan.score=decision.score;
+  plan.policyReason=decision.reason;
   return plan;
 }
 
@@ -294,11 +324,17 @@ function threatMargin(u,cell,enemies){
   }));
 }
 
+function canAttackTargetAt(u,cell,target,{allowFriendly=false}={}){
+  if(!u||!cell||!target||u.dead||target.dead||target===u||target.height!==1)return false;
+  if(!allowFriendly&&target.owner===u.owner)return false;
+  if(!neighbors(cell).some(next=>next.ground===target))return false;
+  return !invokeUnitEffect(target,"blockAttack",{attacker:u});
+}
+
 function attackTargetsAt(u,cell,enemies=null){
   const enemySet=enemies?new Set(enemies):null;
-  return neighbors(cell).map(c=>c.ground).filter(target=>target&&!target.dead&&
-    target.owner!==u.owner&&target.height===1&&(!enemySet||enemySet.has(target))&&
-    !GameEffectRegistry.invoke(target.effectId,"blockAttack",{unit:target,attacker:u,api:GAME_API}));
+  return [...new Set(neighbors(cell).map(c=>c.ground))].filter(target=>
+    canAttackTargetAt(u,cell,target)&&(!enemySet||enemySet.has(target)));
 }
 
 function selectBestAttack(u,cell,enemies=null){
@@ -353,7 +389,7 @@ function compareSpiritPlans(a,b){
 }
 
 function moveUnit(u,dest,options={}){
-  const settings={paint:true,continuousPaint:true,triggerStudy:true,updateFacing:true,teleport:false,...options};
+  const settings={paint:true,continuousPaint:true,triggerStudy:true,updateFacing:true,teleport:false,triggerTraps:true,...options};
   const from=u.cell;
   const direction=directionBetween(from,dest);
   if(direction<0&&!settings.teleport)return false;
@@ -362,8 +398,20 @@ function moveUnit(u,dest,options={}){
   const bodyRadius=u.body?.radius||.35;
   const enteredStudy=!continuousRegionTouchesCircle("study",origin,bodyRadius,u.owner)&&
     continuousRegionTouchesCircle("study",destination,bodyRadius,u.owner);
+  const nextFootprint=u.height===1?translatedFootprint(u,dest):null;
+  if(u.height===1&&(!nextFootprint||nextFootprint.some(part=>part.well||part.mapItem)))return false;
+  if(u.height===1){
+    const blockers=[...new Set(nextFootprint.map(part=>part.ground).filter(blocker=>blocker&&blocker!==u))];
+    for(const blocker of blockers){
+      if(!invokeUnitEffect(u,"canEnterOccupied",{blocker})||!invokeUnitEffect(u,"enterOccupied",{blocker}))return false;
+    }
+  }
   refreshWallAura(u,()=>{
-    if(u.height===1){from.ground=null;dest.ground=u}
+    if(u.height===1){
+      (u.footprint||[from]).forEach(part=>{if(part.ground===u)part.ground=null});
+      u.footprint=nextFootprint.length>1?nextFootprint:null;
+      nextFootprint.forEach(part=>part.ground=u);
+    }
     else{from.air=null;dest.air=u}
     u.cell=dest;
   });
@@ -374,8 +422,37 @@ function moveUnit(u,dest,options={}){
   }
   if(u.height===1&&settings.triggerStudy&&enteredStudy)
     triggerStudy(u,dest);
+  if(settings.triggerTraps&&!u.dead){
+    const event=triggerEnemyEntry(u,dest);
+    if(event.stopMovement)u._movementStopped=true;
+  }
   B.dirty=true;
   return true;
+}
+
+function translatedFootprint(unit,dest){
+  if(unit.height!==1)return [dest];
+  const footprint=unit.footprint||[unit.cell];
+  if(footprint.length===1)return [dest];
+  const from=offsetToAxial(unit.cell),to=offsetToAxial(dest);
+  const dq=to.q-from.q,dr=to.r-from.r;
+  const translated=footprint.map(part=>{
+    const axial=offsetToAxial(part),offset=axialToOffset(axial.q+dq,axial.r+dr);
+    return cellAt(offset.r,offset.c);
+  });
+  return translated.every(Boolean)&&new Set(translated).size===translated.length?translated:null;
+}
+
+function triggerEnemyEntry(unit,cell){
+  const event={stopMovement:false};
+  invokeAllUnitEffects(enemyOf(unit.owner),"enemyEntered",{enemy:unit,cell,event});
+  return event;
+}
+
+function resolveEndCellHazards(unit){
+  if(unit.dead||!unit.cell.poisonOwner||unit.cell.poisonOwner===unit.owner)return;
+  dealEffectDamage(unit,1,null);
+  addLog(`「${unit.name}」在剧毒墨迹上结束行动，受到1点伤害。`,"s");
 }
 
 function paintStep(u,from,to,options={}){
@@ -396,7 +473,7 @@ function paintUnitCell(u,c,context={}){
   if(!c)return;
   const previousOwner=c.owner;
   paintCell(c,u.owner,{unit:u,...context});
-  if(c.owner===u.owner&&previousOwner!==u.owner)invokeUnitEffect(u,"painted",{cell:c,previousOwner});
+  if(c.owner===u.owner)invokeUnitEffect(u,"painted",{cell:c,previousOwner});
   if(u.name==="幻影孔雀")paintContinuousArea(c,u.owner,1,{radiusU:1,style:"feather",seed:u.id+B.global+c.r*61+c.c});
 }
 
@@ -414,6 +491,7 @@ function paintCell(c,owner,context={}){
 
 function attackAdjacent(u,preferred=null){
   if(u.dead)return;
+  if(invokeUnitEffect(u,"preventAttack"))return;
   const targets=attackTargetsAt(u,u.cell);
   if(!targets.length)return;
   const target=preferred&&targets.includes(preferred)?preferred:selectBestAttack(u,u.cell)?.target;
@@ -423,9 +501,15 @@ function attackAdjacent(u,preferred=null){
   }
 }
 
-function damage(u,amount){
+function damage(u,amount,source=null,options={}){
   if(u.shield>0){u.shield--;return 0}
   if(u.halfDamage)amount=Math.ceil(amount/2);
+  if(amount>=u.hp&&!options.noResponse){
+    const s=side(u.owner),instance=s.hand.find(card=>getDef(card)?.effectId==="alisa.substitute-puppet");
+    if(instance&&GameEffectRegistry.invoke("alisa.substitute-puppet","fatalDamage",{
+      target:u,amount,source,side:s,instance,api:GAME_API
+    }))return 0;
+  }
   u.hp-=amount;
   if(amount>0&&u.hp>0&&typeof playUnitAnimation==="function")playUnitAnimation(u,"hurt",260/B.speed);
   return amount;
@@ -435,24 +519,22 @@ function damageRedirect(target,amount,source){
   const guardians=B.units.filter(unit=>!unit.dead&&unit.owner===target.owner&&unit!==target)
     .sort((a,b)=>a.birth-b.birth);
   for(const guardian of guardians){
-    const redirect=GameEffectRegistry.invoke(guardian.effectId,"redirectDamage",{
-      unit:guardian,target,amount,source,api:GAME_API
-    });
+    const redirect=invokeUnitEffect(guardian,"redirectDamage",{target,amount,source});
     if(redirect)return redirect;
   }
   return target;
 }
 
-function dealEffectDamage(target,amount,source=null){
+function dealEffectDamage(target,amount,source=null,options={}){
   const victim=damageRedirect(target,amount,source);
-  const dealt=damage(victim,amount);
+  const dealt=damage(victim,amount,source,options);
   if(victim!==target)invokeUnitEffect(victim,"redirectedDamage",{amount:dealt,source});
   if(victim.hp<=0)removeUnit(victim);
   return dealt;
 }
 
 function combat(a,d){
-  if(a.dead||d.dead||d.height===2)return;
+  if(a.dead||d.dead||d.height===2)return false;
   let ad=attackFor(a);
   let dd=attackFor(d);
   if(a.name==="铁喙啄木鸟"&&(d.rooted||d.skipMoveOnce||d.move===0))ad*=2;
@@ -465,12 +547,13 @@ function combat(a,d){
   if(d.hp<=0)removeUnit(d);
   if(!a.dead&&d.dead&&a.name==="铁喙啄木鸟")makeFlying(a,cardCostByUnit(a)/2);
   if(!d.dead&&a.dead&&d.name==="铁喙啄木鸟")makeFlying(d,cardCostByUnit(d)/2);
+  return true;
 }
 
 function damageCombatTarget(target,amount,source=null){
   const redirected=damageRedirect(target,amount,source);
   if(redirected!==target){
-    const dealt=damage(redirected,amount);
+    const dealt=damage(redirected,amount,source);
     invokeUnitEffect(redirected,"redirectedDamage",{amount:dealt,source});
     addLog(`「${redirected.name}」替「${target.name}」承受了 ${dealt} 伤害。`,"b");
     if(redirected.hp<=0)removeUnit(redirected);
@@ -480,13 +563,13 @@ function damageCombatTarget(target,amount,source=null){
     const statue=B.units.filter(u=>!u.dead&&u.owner===target.owner&&u.name==="图书馆活化石像")
       .sort((a,b)=>a.birth-b.birth)[0];
     if(statue){
-      const dealt=damage(statue,amount);
+      const dealt=damage(statue,amount,source);
       addLog(`「${statue.name}」替「${target.name}」承受了 ${dealt} 伤害。`,"b");
       if(statue.hp<=0)removeUnit(statue);
       return dealt;
     }
   }
-  return damage(target,amount);
+  return damage(target,amount,source);
 }
 
 function effectivePaint(unit){
@@ -512,20 +595,53 @@ function triggerFortificationEntry(unit,next){
   return 2;
 }
 
-function pushAway(u,origin,steps){
-  if(u.eternal)return [u.cell];
+function pushAway(u,origin,steps,options={}){
+  if(u.eternal||invokeUnitEffect(u,"forcedMoveImmune"))return [u.cell];
   const traversed=[];
   for(let i=0;i<steps;i++){
-    const opts=neighbors(u.cell).filter(c=>{
-      if(u.height===1)return !c.ground&&!c.well;
-      return !c.air;
-    });
+    const opts=neighbors(u.cell).filter(c=>canEnterCell(u,c));
     opts.sort((a,b)=>hexDistance(b,origin)-hexDistance(a,origin)||a.c-b.c||a.r-b.r);
     if(!opts.length||hexDistance(opts[0],origin)<=hexDistance(u.cell,origin))break;
-    moveUnit(u,opts[0],{paint:false,triggerStudy:false,updateFacing:false});
+    moveUnit(u,opts[0],{paint:false,triggerStudy:false,updateFacing:false,triggerTraps:true});
     traversed.push(u.cell);
+    if(u._movementStopped){delete u._movementStopped;break}
   }
+  if(traversed.length&&options.forcedOwner)notifyAlisaControl(options.forcedOwner,u,"forced",origin);
   return traversed.length?traversed:[u.cell];
+}
+
+function forceMoveToward(unit,target,steps,options={}){
+  if(!unit||unit.dead||invokeUnitEffect(unit,"forcedMoveImmune"))return 0;
+  let moved=0;
+  for(let index=0;index<steps&&!unit.dead;index++){
+    const current=hexDistance(unit.cell,target.cell||target);
+    const next=neighbors(unit.cell).filter(cell=>canEnterCell(unit,cell))
+      .sort((a,b)=>hexDistance(a,target.cell||target)-hexDistance(b,target.cell||target)||a.r-b.r||a.c-b.c)[0];
+    if(!next||hexDistance(next,target.cell||target)>=current)break;
+    if(!moveUnit(unit,next,{paint:false,triggerStudy:false,updateFacing:false,triggerTraps:options.triggerTraps!==false}))break;
+    moved++;
+    if(unit._movementStopped){delete unit._movementStopped;break}
+  }
+  if(moved&&options.forcedOwner)notifyAlisaControl(options.forcedOwner,unit,"forced",target);
+  return moved;
+}
+
+function swapGroundUnits(first,second,options={}){
+  if(!first||!second||first.dead||second.dead||first.height!==1||second.height!==1||
+    first.footprint?.length>1||second.footprint?.length>1)return false;
+  if(options.forcedOwner&&(invokeUnitEffect(first,"forcedMoveImmune")||invokeUnitEffect(second,"forcedMoveImmune")))return false;
+  const a=first.cell,b=second.cell;
+  a.ground=second;b.ground=first;first.cell=b;second.cell=a;
+  if(options.triggerEntries!==false){triggerEnemyEntry(first,b);triggerEnemyEntry(second,a)}
+  if(options.forcedOwner){
+    const kind=options.controlKind||"forced";
+    if(first.owner!==options.forcedOwner)
+      notifyAlisaControl(options.forcedOwner,first,kind,options.controlSource||second);
+    if(second.owner!==options.forcedOwner)
+      notifyAlisaControl(options.forcedOwner,second,kind,options.controlSource||first);
+  }
+  B.dirty=true;
+  return true;
 }
 
 function chargeForward(u,steps,collisionDamage,damageAmount=1){

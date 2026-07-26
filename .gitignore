@@ -11,6 +11,12 @@
 *.log
 *.dmp
 
+# Local generation caches and editable source projects
+.godotmaker/
+output/
+tmp/
+spine-projects/
+
 # Dependencies, reports, and local configuration
 node_modules/
 coverage/

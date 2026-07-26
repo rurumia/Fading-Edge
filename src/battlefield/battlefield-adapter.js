@@ -50,7 +50,8 @@
         neutral: ownerCounts.neutral / total * 1800,
         total: 1800
       }),
-      units: (battle?.units || []).filter(unit => !unit.dead).map(unit => Object.freeze({
+      units: (battle?.units || []).filter(unit => !unit.dead&&!unit.mapSpriteFrame&&
+        !(unit.hidden&&unit.owner===2&&!unit.revealed)).map(unit => Object.freeze({
         id: unit.id,
         owner: unit.owner,
         name: unit.name,

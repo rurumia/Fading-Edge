@@ -183,7 +183,8 @@
         for (let column = box.minColumn; column <= box.maxColumn; column++) {
           const point = pointAt(column, row);
           const raw = values[row * width + column];
-          const matchesOwner = owner === 1 ? raw >= threshold : owner === -1 ? raw <= -threshold : Math.abs(raw) >= threshold;
+          const matchesOwner = options.neutral ? Math.abs(raw) < threshold :
+            owner === 1 ? raw >= threshold : owner === -1 ? raw <= -threshold : Math.abs(raw) >= threshold;
           const included = matchesOwner
             && (!boundary || GameContinuousGeometry.containsPoint(boundary, point))
             && (!options.excludeCrystal || !regions?.has("crystal", point));

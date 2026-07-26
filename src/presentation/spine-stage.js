@@ -14,7 +14,8 @@
     const pendingAnimations = new Map();
 
     function visibleUnits(battle, now = performance.now()) {
-      return battle.units.filter(unit => !unit.dead || (unit._retainSpineUntil || 0) > now);
+      return battle.units.filter(unit => (!unit.dead&&!(unit.hidden&&unit.owner===2&&!unit.revealed)) ||
+        (unit._retainSpineUntil || 0) > now);
     }
 
     async function ensure(unit) {

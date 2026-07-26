@@ -18,6 +18,7 @@ load("src/battlefield/collision-system.js");
 load("src/battlefield/navigation-system.js");
 load("src/battlefield/brush-system.js");
 load("src/battlefield/entity-store.js");
+load("src/battlefield/well-control-system.js");
 load("src/battlefield/well-system.js");
 load("src/battlefield/infiltration-system.js");
 load("src/battlefield/territory-ai.js");
@@ -419,6 +420,26 @@ test("an ink well starts capture at 66 percent ring control", () => {
   assert.equal(wells.list()[0].owner,1);
 });
 
+test("friendly crystallized ink still controls an ink well capture ring", () => {
+  const regions = GameContinuousRegions.create();
+  const field = GamePaintField.create({width: 240, height: 120, regions});
+  const position = {x: 18, y: 15};
+  const options = GameWellControlSystem.defaults;
+  field.apply({
+    shape: GameContinuousGeometry.circle(position, options.outerRadiusU),
+    owner: 1, kind: "paint", strength: 1
+  });
+  field.apply({
+    shape: GameContinuousGeometry.circle(position, options.innerRadiusU),
+    owner: 1, kind: "effect", mode: "neutralize"
+  });
+  const crystalMask = field.captureMask(GameContinuousGeometry.circle(position, options.outerRadiusU), {owner:1});
+  regions.add({id:"crystal-well-ring", type:"crystal", owner:1, shape:crystalMask, permanent:true});
+  const control = GameWellControlSystem.ringControl(field, position);
+  assert.ok(control.playerRatio >= .66);
+  assert.equal(GameWellControlSystem.controllingOwner(control), 1);
+});
+
 test("action sequencing follows path arc length without mutating the action plan", () => {
   const plan = Object.freeze({
     pathLengthU: 10,
@@ -432,11 +453,11 @@ test("action sequencing follows path arc length without mutating the action plan
   assert.deepEqual(GameActionSequencer.frameFor(plan, 1).position, {x: 6, y: 4});
 });
 
-test("33 gameplay spirit templates resolve to independent Spine bundles", () => {
+test("45 gameplay spirit templates resolve to independent Spine bundles", () => {
   const profiles = GameSpiritVisualProfiles.all();
-  assert.equal(profiles.length, 33);
-  assert.equal(new Set(profiles.map(profile => profile.id)).size, 33);
-  assert.equal(new Set(profiles.map(profile => profile.assetId)).size, 33);
+  assert.equal(profiles.length, 45);
+  assert.equal(new Set(profiles.map(profile => profile.id)).size, 45);
+  assert.equal(new Set(profiles.map(profile => profile.assetId)).size, 45);
   assert.equal(profiles.every(profile => profile.assetId === profile.id), true);
   assert.equal(profiles.every(profile => profile.assetRoot === `assets/spine/${profile.id}`), true);
   assert.equal(profiles.filter(profile => profile.id.startsWith("initial.")).every(profile => profile.battleScale === 1), true);
@@ -451,6 +472,7 @@ test("33 gameplay spirit templates resolve to independent Spine bundles", () => 
   assert.equal(GameSpiritVisualProfiles.resolveAnimation("fine.wall-of-truth", "disabled"), "disabled");
   assert.equal(GameSpiritVisualProfiles.resolveAnimation("initial.resource", "takeoff"), "spawn");
   assert.equal(GameSpiritVisualProfiles.resolveAnimation("initial.fighter", "land"), "idle");
+  assert.equal(GameSpiritVisualProfiles.resolveAnimation("alisa.marionette-twins", "ability"), "ability");
 });
 
 test("continuous territory AI seeks a distant frontier when its local area is fully friendly", () => {

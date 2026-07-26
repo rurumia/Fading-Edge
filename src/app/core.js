@@ -76,6 +76,7 @@ let uid=1;
 let drag={active:false,x:0,y:0};
 let modalAction=null;
 let battleSettings={frenzy:RULES.frenzy,settlement:RULES.settlement};
+let presentationSettings=GamePresentationSettingsSystem.normalize();
 
 function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
 function sleep(ms){return new Promise(r=>setTimeout(r,ms))}
@@ -136,6 +137,44 @@ function syncBattleSettingControls(){
   const settlement=document.getElementById("settlementSetting");
   if(frenzy)frenzy.value=battleSettings.frenzy;
   if(settlement)settlement.value=battleSettings.settlement;
+  const speedRoot=document.getElementById("battleSpeedControls");
+  if(speedRoot)speedRoot.innerHTML=`<span>演算速度</span>${GamePresentationSettingsSystem.SPEEDS.map(speed=>
+    `<button type="button" class="${presentationSettings.battleSpeed===speed?"selected":""}" aria-pressed="${presentationSettings.battleSpeed===speed}" onclick="setBattleSpeed(${speed})">${speed}×</button>`).join("")}`;
+  const frenzyRoot=document.getElementById("frenzyModeControls");
+  const modes=[['continuous','连续'],['step','逐行动'],['fast','快速']];
+  if(frenzyRoot)frenzyRoot.innerHTML=`<span>狂热推进</span>${modes.map(([id,label])=>
+    `<button type="button" class="${presentationSettings.frenzyMode===id?"selected":""}" aria-pressed="${presentationSettings.frenzyMode===id}" onclick="setFrenzyMode('${id}')">${label}</button>`).join("")}`;
+}
+
+function applyPresentationSettings(settings,persist=true){
+  presentationSettings=GamePresentationSettingsSystem.applyToDocument(settings);
+  if(B&&!B.ended)B.speed=GamePresentationSettingsSystem.battleSpeed(presentationSettings,{frenzy:B.global>=B.frenzyStart});
+  syncBattleSettingControls();
+  if(persist&&typeof profileState!=="undefined"&&profileState){
+    profileState.presentationSettings=presentationSettings;
+    if(typeof persistOuterLoop==="function")persistOuterLoop();
+  }
+  return presentationSettings;
+}
+
+function setBattleSpeed(value){
+  applyPresentationSettings(GamePresentationSettingsSystem.setSpeed(presentationSettings,value));
+  if(B)updateUI();
+}
+
+function shiftBattleSpeed(delta){
+  applyPresentationSettings(GamePresentationSettingsSystem.shiftSpeed(presentationSettings,delta));
+  if(B)updateUI();
+}
+
+function setFrenzyMode(mode){
+  applyPresentationSettings({...presentationSettings,frenzyMode:mode});
+  if(B?.awaitingFrenzyStep&&mode!=="step")advanceFrenzyStep();
+  else if(B)updateUI();
+}
+
+function vibrateFeedback(pattern=18){
+  if(presentationSettings.vibration&&navigator?.vibrate)navigator.vibrate(pattern);
 }
 
 function seeded(seed){
@@ -186,6 +225,7 @@ function showScreen(id){
   if(id==="roles")renderRoleSelection();
   document.querySelectorAll(".screen").forEach(x=>x.classList.remove("active"));
   document.getElementById(id).classList.add("active");
+  window.GameRunLoadoutView?.sync(id);
 }
 
 function openModal(html){
@@ -194,6 +234,7 @@ function openModal(html){
 }
 
 function closeModal(){
+  if(typeof cancelNarrativeAutoPlayback==="function")cancelNarrativeAutoPlayback();
   document.getElementById("modal").classList.remove("open","battle-result-open");
   modalAction=null;
 }
@@ -201,7 +242,12 @@ function closeModal(){
 function handleModalBackdropClick(event){
   const modal=document.getElementById("modal");
   if(event.target!==modal)return;
+  if(modalAction?.kind==="mapItemCopy")return;
   if(typeof minimizeBattleResult==="function"&&minimizeBattleResult())return;
+  if(modalAction&&typeof cancelSpecialCard==="function"){
+    cancelSpecialCard();
+    return;
+  }
   closeModal();
 }
 

@@ -222,6 +222,8 @@
     let maskContext = null;
     let groupCanvas = null;
     let groupContext = null;
+    let rasterMaskCanvas = null;
+    let rasterMaskContext = null;
     let backgroundImage = null;
     let backgroundReady = false;
     let backgroundFailed = false;
@@ -268,10 +270,11 @@
         ({canvas: crystalCanvas, context: crystalContext} = makeCanvas(documentRef));
         ({canvas: maskCanvas, context: maskContext} = makeCanvas(documentRef));
         ({canvas: groupCanvas, context: groupContext} = makeCanvas(documentRef));
+        ({canvas: rasterMaskCanvas, context: rasterMaskContext} = makeCanvas(documentRef));
         requestBackground(documentRef);
       }
       if (sourceCanvas.width === width && sourceCanvas.height === height) return false;
-      for (const canvas of [sourceCanvas, inkCanvas, crystalCanvas, maskCanvas, groupCanvas]) {
+      for (const canvas of [sourceCanvas, inkCanvas, crystalCanvas, maskCanvas, groupCanvas, rasterMaskCanvas]) {
         canvas.width = width;
         canvas.height = height;
       }
@@ -360,15 +363,36 @@
         return;
       }
       if (shape.kind === "rasterMask") {
-        const growX = overflowU * scaleX;
-        const growY = overflowU * scaleY;
-        for (const rect of shape.rects) {
-          const x = rect.minColumn / shape.width * width;
-          const y = rect.minRow / shape.height * height;
-          const right = (rect.maxColumn + 1) / shape.width * width;
-          const bottom = (rect.maxRow + 1) / shape.height * height;
-          target.fillRect(x - growX, y - growY, right - x + growX * 2, bottom - y + growY * 2);
+        const left = Math.max(0, Math.floor(shape.minColumn / shape.width * width));
+        const right = Math.min(width, Math.ceil((shape.maxColumn + 1) / shape.width * width));
+        const top = Math.max(0, Math.floor(shape.minRow / shape.height * height));
+        const bottom = Math.min(height, Math.ceil((shape.maxRow + 1) / shape.height * height));
+        const areaWidth = Math.max(0, right - left), areaHeight = Math.max(0, bottom - top);
+        if (!areaWidth || !areaHeight) return;
+        rasterMaskContext.clearRect(0, 0, width, height);
+        const image = rasterMaskContext.createImageData(areaWidth, areaHeight);
+        for (let y = top; y < bottom; y++) {
+          const sourceRow = Math.max(shape.minRow, Math.min(shape.maxRow, Math.floor((y + .5) / height * shape.height)));
+          const spans = shape.rows[sourceRow - shape.minRow] || [];
+          for (let index = 0; index < spans.length; index += 2) {
+            const start = Math.max(left, Math.floor(spans[index] / shape.width * width));
+            const end = Math.min(right - 1, Math.ceil((spans[index + 1] + 1) / shape.width * width) - 1);
+            for (let x = start; x <= end; x++) {
+              const pixel = ((y - top) * areaWidth + x - left) * 4;
+              image.data[pixel] = 255; image.data[pixel + 1] = 255;
+              image.data[pixel + 2] = 255; image.data[pixel + 3] = 255;
+            }
+          }
         }
+        rasterMaskContext.putImageData(image, left, top);
+        if (overflowU > 0) {
+          const growX = overflowU * scaleX, growY = overflowU * scaleY;
+          for (let index = 0; index < 12; index++) {
+            const angle = index / 12 * Math.PI * 2;
+            target.drawImage(rasterMaskCanvas, Math.cos(angle) * growX, Math.sin(angle) * growY);
+          }
+        }
+        target.drawImage(rasterMaskCanvas, 0, 0);
       }
     }
 

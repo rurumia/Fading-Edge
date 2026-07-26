@@ -16,11 +16,11 @@ load("src/battlefield/battlefield-adapter.js");
 load("src/content/brush-profiles.js");
 load("src/content/spatial-effect-profiles.js");
 
-test("all 51 cards and three role skills have one continuous spatial contract", () => {
+test("all 68 cards and four role skills have one continuous spatial contract", () => {
   const cards = GameSpatialEffectProfiles.cards();
-  assert.equal(cards.length, 51);
-  assert.equal(new Set(cards.map(profile => profile.name)).size, 51);
-  assert.deepEqual(GameSpatialEffectProfiles.skills().map(skill => skill.id), ["tailwind", "closeReading", "archive"]);
+  assert.equal(cards.length, 68);
+  assert.equal(new Set(cards.map(profile => profile.name)).size, 68);
+  assert.deepEqual(GameSpatialEffectProfiles.skills().map(skill => skill.id), ["tailwind", "closeReading", "archive", "stringPlay"]);
   assert.ok(cards.every(profile => profile.target && profile.shape && profile.animation));
 });
 
@@ -38,10 +38,10 @@ test("key area effects use exact continuous world dimensions", () => {
   assert.equal(GameSpatialEffectProfiles.validPlacement("噤声", {x: 10, y: 10}), true);
 });
 
-test("all 33 spirit templates have deterministic brush profiles", () => {
+test("all 45 spirit templates have deterministic brush profiles", () => {
   const profiles = GameBrushProfiles.all();
-  assert.equal(profiles.length, 33);
-  assert.equal(new Set(profiles.map(profile => profile.id)).size, 33);
+  assert.equal(profiles.length, 45);
+  assert.equal(new Set(profiles.map(profile => profile.id)).size, 45);
   assert.equal(GameBrushProfiles.get("initial.spreader").widthU, 2);
   assert.equal(GameBrushProfiles.get("fine.wall-of-truth").widthU, 0);
   assert.equal(GameBrushProfiles.widthForPaint(3), 3);
@@ -49,4 +49,5 @@ test("all 33 spirit templates have deterministic brush profiles", () => {
   assert.equal(GameBrushProfiles.get("fine.ink-solidifier").shape, "crystal");
   assert.equal(GameBrushProfiles.get("20735.patrol-a").shape, "gear");
   assert.equal(GameBrushProfiles.get("20735.cycle-pump").shape, "roller");
+  assert.equal(GameBrushProfiles.get("alisa.marionette-dancer").shape, "thread");
 });

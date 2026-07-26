@@ -17,7 +17,7 @@ const mime = {
 createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-    const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const relative = pathname === "/" ? "Fading Edge.html" : pathname.replace(/^\/+/, "");
     const file = normalize(join(root, relative));
     if (!file.startsWith(root)) throw new Error("Path outside server root.");
     if (!(await stat(file)).isFile()) throw new Error("Not a file.");

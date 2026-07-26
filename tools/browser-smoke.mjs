@@ -13,13 +13,14 @@ if (!browserPath) throw new Error("Chrome or Edge is required for the browser sm
 
 const debugPort = 9237;
 const profileDir = await mkdtemp(join(tmpdir(), "inkbound-smoke-"));
-const gameUrl = pathToFileURL(resolve("index.html")).href;
+const gameUrl = pathToFileURL(resolve("Fading Edge.html")).href;
 const spinePreviewUrl = pathToFileURL(resolve("spine-preview.html")).href;
 const browser = spawn(browserPath, [
   "--headless=new",
   "--disable-gpu",
   "--no-sandbox",
   "--disable-dev-shm-usage",
+  "--allow-file-access-from-files",
   "--hide-scrollbars",
   "--no-first-run",
   `--remote-debugging-port=${debugPort}`,
@@ -31,7 +32,7 @@ const browser = spawn(browserPath, [
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function browserTarget() {
-  for (let attempt = 0; attempt < 50; attempt++) {
+  for (let attempt = 0; attempt < 150; attempt++) {
     try {
       const response = await fetch(`http://127.0.0.1:${debugPort}/json`);
       const targets = await response.json();
@@ -108,6 +109,8 @@ try {
     spatialCards:GameSpatialEffectProfiles.cards().length,
     spatialSkills:GameSpatialEffectProfiles.skills().length,
     brushProfiles:GameBrushProfiles.all().length,
+    relicMechanismHooks:GameRelicMechanismSystem.HOOKS.length,
+    foundationChapters:GameTowerFoundationContent.chapters.length,
     motionTypes:GameBrushMotion.types,
     physicalSpineBundles:Object.keys(GameSpineAssets).length,
     missingSpatialCards:Object.values(CARDS).flat().filter(card=>!GameSpatialEffectProfiles.get(card.name)).map(card=>card.name)
@@ -117,6 +120,11 @@ try {
   await delay(100);
   registration.roleCards = await client.evaluate(`document.querySelectorAll("#roleGrid .role-card").length`);
   registration.has20735 = await client.evaluate(`document.getElementById("roleGrid").textContent.includes("20735")`);
+  registration.roleSelectionNamesOnly = await client.evaluate(`(()=>{
+    const text=document.getElementById("roleGrid").textContent;
+    return !/角色技能|冷却|汐露砥|第三脑|三周目|创世引擎/.test(text)&&
+      [...document.querySelectorAll("#roleGrid .role-card")].every(card=>card.querySelector("h2")&&card.querySelector("button"));
+  })()`);
   const spineRuntime = await client.evaluate(`(async()=>{
     const canvas=document.createElement("canvas");
     const gl=canvas.getContext("webgl2")||canvas.getContext("webgl");
@@ -166,6 +174,165 @@ try {
   })()`);
   await screenshot(client, ".tmp-20735-roles.png");
 
+  const alisaUi = await client.evaluate(`(()=>{
+    chooseRole("alisa");
+    const configurableIndex=run.decks.alisa.findIndex(instance=>getDef(instance)?.target==="summon");
+    const strategyCount=GameSpiritActionStrategies.options().length;
+    setActionLogic(configurableIndex,"item");
+    const serialized=serializeDeck("alisa");
+    const restored=hydrateDeck("alisa",serialized);
+    return {
+      screen:document.querySelector(".screen.active").id,
+      role:run.role,
+      deckSize:run.decks.alisa.length,
+      renderedCards:document.querySelectorAll("#deckList .deck-item").length,
+      cardArt:[...document.querySelectorAll("#deckList .card-art")].every(element=>element.style.cssText.includes("alisa_card_art_set.png")),
+      portraitLoaded:document.querySelector("#roles .role-card:last-child .role-portrait")?.classList.contains("loaded")||false,
+      strategyCount,
+      actionControls:document.querySelectorAll("#deckList .action-logic-control").length,
+      descriptions:[...document.querySelectorAll("#deckList .action-logic-control small")].every(element=>element.textContent.trim().length>=10),
+      configured:run.decks.alisa[configurableIndex].actionLogic==="item",
+      restored:restored[configurableIndex].actionLogic==="item"
+    };
+  })()`);
+  await screenshot(client, ".tmp-alisa-deck.png");
+  alisaUi.hall=await client.evaluate(`enterMageHall();({
+    screen:document.querySelector(".screen.active").id,
+    role:document.getElementById("hallRoleName").textContent,
+    protocol:document.getElementById("hallProtocol").textContent,
+    facilities:document.querySelectorAll("#hallFacilityGrid .hall-facility").length,
+    rooms:document.querySelectorAll("#hallRoomSummary button").length,
+    resourceReadouts:["hallAnchors","hallMemory","hallResearch","hallFragments"].every(id=>document.getElementById(id)),
+    manualSlots:(()=>{openSaveManager();const count=document.querySelectorAll(".save-slot").length;closeModal();return count})(),
+    newGameButton:[...document.querySelectorAll("#menu button")].some(button=>button.textContent.includes("从头开始"))
+    ,namesOnlyRooms:!/(汐露砥|第三脑|防御主管|三周目|创世引擎)/.test(document.getElementById("hallRoomSummary").textContent)
+    ,observationStart:document.getElementById("hallStartButton").textContent.includes("开始本次观测")
+    ,startButtonHeight:document.getElementById("hallStartButton").getBoundingClientRect().height
+  })`);
+  alisaUi.formalArchive=await client.evaluate(`(()=>{
+    openFormalArchive("codex");
+    const result={
+      open:Boolean(document.querySelector(".formal-archive")),
+      tabs:document.querySelectorAll(".formal-archive-tabs button").length,
+      roles:document.querySelectorAll(".codex-role-grid section").length,
+      cards:document.querySelectorAll(".codex-card-grid section").length,
+      events:document.querySelectorAll(".codex-event-grid section").length,
+      artifacts:document.querySelectorAll(".codex-artifact-grid section").length,
+      expected:{roles:ROLE_IDS.length,cards:Object.values(CARDS).flat().length,events:OUTER_EVENTS.length,artifacts:OUTER_CONTENT.artifacts.length}
+    };
+    closeModal();return result;
+  })()`);
+  await screenshot(client, ".tmp-v022-hall.png");
+  await client.evaluate(`openFoundationChapter(GameTowerFoundationSystem.next(profileState,"prologue"))`);
+  await delay(160);
+  alisaUi.foundationChapter=await client.evaluate(`(()=>{
+    const chapter=document.querySelector(".foundation-chapter");
+    const image=chapter?.querySelector("img");
+    return {
+      open:Boolean(chapter),
+      title:chapter?.querySelector("h1")?.textContent||"",
+      imageLoaded:Boolean(image?.complete&&image.naturalWidth),
+      imageSource:image?.getAttribute("src")||"",
+      progress:document.getElementById("foundationProgress")?.textContent||""
+    };
+  })()`);
+  await screenshot(client, ".tmp-v026-foundation-prologue.png");
+  await client.send("Emulation.setDeviceMetricsOverride", {width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await delay(120);
+  alisaUi.foundationMobile=await client.evaluate(`(()=>{
+    const chapter=document.querySelector(".foundation-chapter");
+    const rect=chapter.getBoundingClientRect();
+    return {inside:rect.left>=0&&rect.right<=innerWidth,overflow:chapter.scrollWidth>chapter.clientWidth+1};
+  })()`);
+  await client.evaluate(`closeModal();pendingFoundationChapterId=null;pendingFoundationContinuation=null`);
+  await client.send("Emulation.setDeviceMetricsOverride", {width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await delay(120);
+  alisaUi.hallMobile=await client.evaluate(`(()=>{
+    const shell=document.querySelector("#hall .hall-shell");
+    const rect=shell.getBoundingClientRect();
+    const controls=[...shell.querySelectorAll("button")];
+    return {
+      shellInside:rect.left>=0&&rect.right<=innerWidth,
+      facilities:document.querySelectorAll("#hallFacilityGrid .hall-facility").length,
+      rooms:document.querySelectorAll("#hallRoomSummary button").length,
+      controlsFit:controls.every(button=>button.scrollWidth<=button.clientWidth+1),
+      startButtonHeight:document.getElementById("hallStartButton").getBoundingClientRect().height,
+      pageOverflow:document.documentElement.scrollWidth>innerWidth
+    };
+  })()`);
+  await screenshot(client, ".tmp-v025-hall-mobile.png");
+  await client.send("Emulation.clearDeviceMetricsOverride");
+  await delay(120);
+  alisaUi.route=await client.evaluate(`startRogueRun();({
+    screen:document.querySelector(".screen.active").id,
+    columns:document.querySelectorAll("#routeMap .route-column").length,
+    nodes:document.querySelectorAll("#routeMap .route-node").length,
+    available:document.querySelectorAll("#routeMap .route-node.available").length,
+    routeValid:GameRunRouteSystem.validate(outerRunState.route).valid,
+    background:getComputedStyle(document.getElementById("routeScreen")).backgroundImage,
+    horizontalRoute:document.getElementById("routeMap").scrollWidth>document.getElementById("routeMap").clientWidth,
+    nodeTextFits:[...document.querySelectorAll("#routeMap .route-node")].every(node=>node.scrollHeight<=node.clientHeight+1&&node.scrollWidth<=node.clientWidth+1)
+  })`);
+  await screenshot(client, ".tmp-v022-route.png");
+  await client.send("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+  await delay(180);
+  alisaUi.routeMobile=await client.evaluate(`(()=>{
+    const shell=document.querySelector("#routeScreen .route-shell");
+    const map=document.getElementById("routeMap");
+    const nodes=[...map.querySelectorAll(".route-node")];
+    const rect=shell.getBoundingClientRect();
+    return {
+      viewport:[innerWidth,innerHeight],
+      shellInside:rect.left>=0&&rect.right<=innerWidth,
+      horizontalRoute:map.scrollWidth>map.clientWidth,
+      nodeTextFits:nodes.every(node=>node.scrollHeight<=node.clientHeight+1&&node.scrollWidth<=node.clientWidth+1),
+      available:nodes.filter(node=>node.classList.contains("available")).length
+    };
+  })()`);
+  await screenshot(client, ".tmp-v022-route-mobile.png");
+  await client.send("Emulation.clearDeviceMetricsOverride");
+  await delay(180);
+  alisaUi.room=await client.evaluate(`selectOuterRouteNode(GameRunRouteSystem.availableNodes(outerRunState.route)[0].id);({
+    screen:document.querySelector(".screen.active").id,
+    opponents:document.querySelectorAll("#opponentGrid .opponent-option").length,
+    includesAlisa:document.getElementById("opponentGrid").textContent.includes("阿丽莎")
+  })`);
+  await screenshot(client, ".tmp-v022-room.png");
+  alisaUi.v025Surfaces=await client.evaluate(`(()=>{
+    outerRunState.phase="shop";outerRunState.currency=500;outerRunState.shopStock=null;renderOuterShop();
+    const shop={screen:document.querySelector(".screen.active").id,cards:document.querySelectorAll("#shopCards .shop-card").length,artifacts:document.querySelectorAll("#shopArtifacts .artifact-offer").length};
+    outerRunState.phase="rest";renderOuterRest();
+    const rest={screen:document.querySelector(".screen.active").id,choices:document.querySelectorAll("#restChoices .choice-row").length};
+    outerRunState.phase="summary";outerRunState.outcome="victory";renderRunSummary();applyOuterSettlement();
+    if(pendingFoundationChapterId)completeFoundationChapter();
+    const facility={screen:document.querySelector(".screen.active").id,choices:document.querySelectorAll("#facilityChoices .facility-choice").length};
+    skipOuterFacility();
+    const returning={screen:document.querySelector(".screen.active").id,rooms:document.querySelectorAll("#characterRoomGrid .character-room").length,scheduled:outerRunState.scheduledDialogues.queue.length};
+    return {shop,rest,facility,returning};
+  })()`);
+  await client.evaluate(`outerRunState=null;safeStorageWrite(OUTER_RUN_KEY,null);resetRuntimeRun()`);
+  if(alisaUi.role!=="alisa"||alisaUi.deckSize!==17||alisaUi.renderedCards!==17||!alisaUi.cardArt||!alisaUi.portraitLoaded||
+    alisaUi.strategyCount!==10||!alisaUi.actionControls||!alisaUi.descriptions||!alisaUi.configured||!alisaUi.restored||
+    alisaUi.hall.screen!=="hall"||alisaUi.hall.role!=="阿丽莎"||alisaUi.hall.facilities!==5||alisaUi.hall.rooms!==5||
+    !alisaUi.hall.resourceReadouts||alisaUi.hall.manualSlots!==3||!alisaUi.hall.newGameButton||
+    !alisaUi.formalArchive.open||alisaUi.formalArchive.tabs!==5||
+    alisaUi.formalArchive.roles!==alisaUi.formalArchive.expected.roles||alisaUi.formalArchive.cards!==alisaUi.formalArchive.expected.cards||
+    alisaUi.formalArchive.events!==alisaUi.formalArchive.expected.events||alisaUi.formalArchive.artifacts!==alisaUi.formalArchive.expected.artifacts||
+    !alisaUi.foundationChapter.open||alisaUi.foundationChapter.title!=="没有旧址的大厅"||!alisaUi.foundationChapter.imageLoaded||!alisaUi.foundationChapter.imageSource.includes("琳立绘.png")||
+    alisaUi.foundationChapter.progress!=="0 / 7"||!alisaUi.foundationMobile.inside||alisaUi.foundationMobile.overflow||alisaUi.route.screen!=="routeScreen"||
+    !alisaUi.hallMobile.shellInside||alisaUi.hallMobile.facilities!==5||alisaUi.hallMobile.rooms!==5||!alisaUi.hallMobile.controlsFit||alisaUi.hallMobile.pageOverflow||
+    alisaUi.route.columns!==10||alisaUi.route.nodes!==16||alisaUi.route.available!==1||!alisaUi.route.routeValid||
+    !alisaUi.route.horizontalRoute||!alisaUi.route.nodeTextFits||
+    !alisaUi.route.background.includes("astral-route.png")||!alisaUi.routeMobile.shellInside||
+    !alisaUi.routeMobile.horizontalRoute||!alisaUi.routeMobile.nodeTextFits||alisaUi.routeMobile.available!==1||
+    alisaUi.room.screen!=="room"||alisaUi.room.opponents!==4||!alisaUi.room.includesAlisa||
+    alisaUi.v025Surfaces.shop.screen!=="shopScreen"||alisaUi.v025Surfaces.shop.cards!==4||alisaUi.v025Surfaces.shop.artifacts!==2||
+    alisaUi.v025Surfaces.rest.screen!=="restScreen"||alisaUi.v025Surfaces.rest.choices!==5||
+    alisaUi.v025Surfaces.facility.screen!=="facilityScreen"||alisaUi.v025Surfaces.facility.choices!==5||
+    alisaUi.v025Surfaces.returning.screen!=="characterRoomsScreen"||alisaUi.v025Surfaces.returning.rooms!==5||alisaUi.v025Surfaces.returning.scheduled>2){
+    throw new Error(`Alisa UI failed: ${JSON.stringify(alisaUi)}`);
+  }
+
   const deck = await client.evaluate(`chooseRole("20735"); ({
     screen: document.querySelector(".screen.active").id,
     role: run.role,
@@ -187,7 +354,7 @@ try {
   await screenshot(client, ".tmp-20735-room.png");
 
   await client.evaluate(`startBattle()`);
-  for(let attempt=0;attempt<30;attempt++){
+  for(let attempt=0;attempt<80;attempt++){
     if(await client.evaluate(`GameProductionBattlefield?.spineStage?.views?.size>=6`).catch(()=>false))break;
     await delay(100);
   }
@@ -286,12 +453,12 @@ try {
       })()
     };
   })()`);
-  if(registration.totalCards!==51||registration.spatialCards!==51||registration.spatialSkills!==3||
-    registration.brushProfiles!==33||registration.motionTypes.join(",")!=="arc,sweep,flow"||
-    registration.physicalSpineBundles!==33||registration.missingSpatialCards.length){
+  if(registration.totalCards!==68||registration.spatialCards!==68||registration.spatialSkills!==4||
+    registration.brushProfiles!==45||registration.motionTypes.join(",")!=="arc,sweep,flow"||
+    registration.physicalSpineBundles!==45||registration.missingSpatialCards.length){
     throw new Error(`Content coverage failed: ${JSON.stringify(registration)}`);
   }
-  if(spineAssetCoverage.count!==33||!spineAssetCoverage.independent||
+  if(spineAssetCoverage.count!==45||!spineAssetCoverage.independent||
     spineAssetCoverage.rows.some(row=>row.animations<6||row.bones<1||row.slots<5)){
     throw new Error(`Spine asset coverage failed: ${JSON.stringify(spineAssetCoverage)}`);
   }
@@ -880,13 +1047,25 @@ try {
   await client.send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   const materialEffects = await client.evaluate(`(()=>{
     const captureWell=B.wells[0];
-    const captureRing=neighbors(captureWell.cell);
+    const capturePosition=GameBattlefieldAdapter.cellToWorld(captureWell.cell);
     captureWell.owner=0;captureWell.pending=0;
-    captureRing.forEach((cell,index)=>{cell.owner=index<4?1:0});
+    B.spatial.paint.apply({
+      shape:GameContinuousGeometry.circle(capturePosition,GameWellControlSystem.defaults.outerRadiusU),
+      owner:1,kind:"paint",strength:1,skipRegionChecks:true
+    });
+    B.spatial.paint.apply({
+      shape:GameContinuousGeometry.circle(capturePosition,GameWellControlSystem.defaults.innerRadiusU),
+      owner:1,kind:"effect",mode:"neutralize",skipRegionChecks:true
+    });
+    const captureCrystal=B.spatial.paint.captureMask(
+      GameContinuousGeometry.circle(capturePosition,GameWellControlSystem.defaults.outerRadiusU),{owner:1}
+    );
+    B.spatial.regions.add({id:"smoke-crystal-well-ring",type:"crystal",owner:1,shape:captureCrystal,permanent:true});
     updateWells();
     const pendingAtFourOfSix=captureWell.pending===1&&captureWell.owner===0;
     updateWells();
     const capturedAtFourOfSix=captureWell.owner===1;
+    const crystalWellControl=captureWell.ringControl?.playerRatio||0;
     B.spatial.paint.apply({
       shape:GameContinuousGeometry.pathStroke([{x:5,y:6},{x:18,y:7.5},{x:28,y:5.5}],1.25),
       owner:1,kind:"paint",strength:1
@@ -946,6 +1125,7 @@ try {
       partialTerrain,
       pendingAtFourOfSix,
       capturedAtFourOfSix,
+      crystalWellControl,
       studyRegions:B.spatial.regions.list("study").length,
       crystalRegions:B.spatial.regions.list("crystal").length,
       crystalGroups:crystalGroups.length,
@@ -998,7 +1178,7 @@ try {
     materialEffects.partialTerrain.crystalRebuilds!==materialEffects.fullTerrain.crystalRebuilds||
     materialEffects.partialTerrain.lastRasterPixels>=materialEffects.fullTerrain.lastRasterPixels/10||
     materialEffects.crystalGroups>=materialEffects.crystalRegions||materialEffects.neutralCrystalShapes<4||
-    !materialEffects.pendingAtFourOfSix||!materialEffects.capturedAtFourOfSix||
+    !materialEffects.pendingAtFourOfSix||!materialEffects.capturedAtFourOfSix||materialEffects.crystalWellControl<.66||
     materialEffects.studyRegions<1||materialEffects.crystalRegions<1||
     (!materialFrameA.terrain.tainted&&materialFrameA.terrain.opaque<1000)||
     (!materialFrameA.overlay.tainted&&materialFrameA.overlay.opaque<100)||
@@ -1034,8 +1214,18 @@ try {
 
     const freshRegions=GameContinuousRegions.create();
     B.spatial={regions:freshRegions,paint:GamePaintField.create({regions:freshRegions})};
-    B.spatial.paint.apply({shape:GameContinuousGeometry.circle({x:10,y:10},2),owner:1,kind:"paint",strength:1});
-    B.spatial.paint.apply({shape:GameContinuousGeometry.circle({x:22,y:20},.7),owner:1,kind:"paint",strength:1});
+    B.spatial.paint.apply({
+      shape:GameContinuousGeometry.rect({x:12.5,y:15},25,30),owner:1,kind:"paint",strength:1,skipRegionChecks:true
+    });
+    for(let index=0;index<24;index++){
+      const start=.7+index,end=24.3-index;
+      const middle=Math.max(.5,Math.min(24.5,(start+end)/2+(index%3-1)*3));
+      B.spatial.paint.apply({
+        shape:GameContinuousGeometry.pathStroke([{x:start,y:.2},{x:middle,y:15},{x:end,y:29.8}],.055),
+        owner:1,kind:"effect",mode:"neutralize",skipRegionChecks:true
+      });
+    }
+    const stressArea=B.spatial.paint.measure().player;
     const arcaneStarted=performance.now();
     executeCard(CARD_MAP.get("奥术结晶界"),1,null);
     const durationMs=performance.now()-arcaneStarted;
@@ -1052,14 +1242,14 @@ try {
     return {
       closeReading:{canStudy,selectedStudy,usedStudy,kind:study?.shape.kind,radius:study?.shape.radius},
       silence:{kind:silence?.shape.kind,radius:silence?.shape.radius,regions:silenceRegionCount},
-      arcaneBoundary:{kind:arcane?.shape.kind,large:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:10,y:10}),small:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:22,y:20}),skipNext:B.player.skipNext,durationMs,drawDurationMs,resonanceDurationMs,resonanceDrawDurationMs}
+      arcaneBoundary:{kind:arcane?.shape.kind,large:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:10,y:10}),small:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:22,y:20}),stressArea,skipNext:B.player.skipNext,durationMs,drawDurationMs,resonanceDurationMs,resonanceDrawDurationMs}
     };
   })()`);
   if(!fineContinuousEffects.closeReading.canStudy||!fineContinuousEffects.closeReading.selectedStudy||
     !fineContinuousEffects.closeReading.usedStudy||fineContinuousEffects.closeReading.kind!=="circle"||
     fineContinuousEffects.closeReading.radius!==1.5||fineContinuousEffects.silence.kind!=="circle"||
     fineContinuousEffects.silence.radius!==2.5||fineContinuousEffects.arcaneBoundary.kind!=="rasterMask"||
-    !fineContinuousEffects.arcaneBoundary.large||!fineContinuousEffects.arcaneBoundary.small||
+    !fineContinuousEffects.arcaneBoundary.large||!fineContinuousEffects.arcaneBoundary.small||fineContinuousEffects.arcaneBoundary.stressArea<600||
     !fineContinuousEffects.arcaneBoundary.skipNext||fineContinuousEffects.arcaneBoundary.durationMs>1000||
     fineContinuousEffects.arcaneBoundary.drawDurationMs>1000||
     fineContinuousEffects.arcaneBoundary.resonanceDurationMs>1000||
@@ -1377,8 +1567,10 @@ try {
     const stormEnemy=fixture("风暴乙",cell(42.5,20.5),2);makeFlying(stormEnemy,2);
     executeCard(CARD_MAP.get("乱序风暴"),1,null);
     const stormTerritory=B.spatial.paint.measure();
+    const stormPositions={player:point(stormPlayer),enemy:point(stormEnemy)};
     checks.disorderStorm=stormPlayer.height===1&&stormEnemy.height===1&&
-      stormTerritory.player>10&&stormTerritory.enemy>10;
+      stormTerritory.player>=18&&stormTerritory.player<=30&&stormTerritory.enemy>=18&&stormTerritory.enemy<=30&&
+      GameWorldSpace.distance(stormPositions.player,stormPositions.enemy)>=6;
 
     reset();
     const skillTarget=playSummon("重力白鹅",9.5,9.5);
@@ -1386,7 +1578,8 @@ try {
     const skillUsed=executeSkill(skillTarget);submitAction=originalSubmit;
     const skill={used:skillUsed,height:skillTarget.height,cooldown:B.player.skillCd,submitCalls};
 
-    return {checks,passed:Object.values(checks).filter(Boolean).length,total:CARDS.sina.length,skill};
+    return {checks,passed:Object.values(checks).filter(Boolean).length,total:CARDS.sina.length,skill,
+      disorderStormTerritory:stormTerritory,stormPositions};
   })()`);
   if(sinaCardAudit.total!==17||sinaCardAudit.passed!==17||!sinaCardAudit.skill.used||
     sinaCardAudit.skill.height!==2||sinaCardAudit.skill.cooldown!==1||sinaCardAudit.skill.submitCalls!==1){
@@ -1418,6 +1611,292 @@ try {
     !settlementUi.newBattleNeutral){
     throw new Error(`Settlement UI failed: ${JSON.stringify(settlementUi)}`);
   }
+  const alisaBattle=await client.evaluate(`(()=>{
+    chooseRole("alisa");
+    const configuredIndex=run.decks.alisa.findIndex(instance=>getDef(instance)?.stats?.move>0);
+    setActionLogic(configuredIndex,"well");
+    const configuredCard=run.decks.alisa[configuredIndex];
+    enterRoom();chooseOpponent("20735");startBattle();
+    const battleInstance=[...B.player.hand,...B.player.draw,...B.player.discard]
+      .find(instance=>instance.name===configuredCard.name&&instance.order===configuredCard.order);
+    const summonDefinition=getDef(battleInstance);
+    const summonCell=B.cells.find(cell=>legalSummonCell(1,cell,summonDefinition.name));
+    const configuredUnit=summonUnit(1,summonDefinition.name,summonCell,summonDefinition.stats,{sourceInstance:battleInstance});
+    return {
+      screen:document.querySelector(".screen.active").id,
+      playerRole:B.player.role,enemyRole:B.enemy.role,
+      playerDeckTotal:B.player.draw.length+B.player.hand.length+B.player.discard.length,
+      skill:roleDef("alisa").skill.id,
+      configuredActionLogic:configuredUnit?.actionLogic,
+      registeredEffects:CARDS.alisa.filter(card=>GameEffectRegistry.has(card.effectId)).length
+    };
+  })()`);
+  await delay(150);
+  await screenshot(client,".tmp-alisa-battle.png");
+  if(alisaBattle.screen!=="battle"||alisaBattle.playerRole!=="alisa"||alisaBattle.enemyRole!=="20735"||
+    alisaBattle.configuredActionLogic!=="well"||
+    alisaBattle.playerDeckTotal!==17||alisaBattle.skill!=="stringPlay"||alisaBattle.registeredEffects!==17){
+    throw new Error(`Alisa battle failed: ${JSON.stringify(alisaBattle)}`);
+  }
+  const mapItemAudit=await client.evaluate(`(async()=>{
+    chooseRole("alisa");chooseOpponent("20735");startBattle();
+    const atlasImage=await new Promise(resolve=>{
+      const image=new Image();image.onload=()=>resolve(image);
+      image.onerror=()=>resolve(null);image.src=GameMapItemSystem.atlasUrl;
+    });
+    const asset=atlasImage?{loaded:true,width:atlasImage.naturalWidth,height:atlasImage.naturalHeight}:{loaded:false,width:0,height:0};
+    const atlasSafe=(()=>{
+      if(!atlasImage||asset.width%GameMapItemSystem.atlasColumns||asset.height%GameMapItemSystem.atlasRows)return false;
+      const canvas=document.createElement("canvas");canvas.width=asset.width;canvas.height=asset.height;
+      const context=canvas.getContext("2d",{willReadFrequently:true});context.drawImage(atlasImage,0,0);
+      const pixels=context.getImageData(0,0,asset.width,asset.height).data;
+      const cellWidth=asset.width/GameMapItemSystem.atlasColumns,cellHeight=asset.height/GameMapItemSystem.atlasRows;
+      return [...GameMapItemSystem.definitions(),{frame:GameMapItemSystem.beastFrame}].every(({frame})=>{
+        const startX=(frame%GameMapItemSystem.atlasColumns)*cellWidth,startY=Math.floor(frame/GameMapItemSystem.atlasColumns)*cellHeight;
+        let visible=0,touchesEdge=false;
+        for(let y=0;y<cellHeight;y+=2)for(let x=0;x<cellWidth;x+=2){
+          const alpha=pixels[((startY+y)*asset.width+startX+x)*4+3];
+          if(alpha<=3)continue;
+          visible++;
+          if(x<8||y<8||x>=cellWidth-8||y>=cellHeight-8)touchesEdge=true;
+        }
+        return visible>100&&!touchesEdge;
+      });
+    })();
+    B.outerEffects.relicHooks=GameRelicMechanismSystem.compile([{id:"smoke-beast-key",hooks:{
+      battleStart:{action:"spawnNeutralBeast",owner:"player"}
+    }}]);
+    GameMapItemRuntime.initialize(B);
+    const openingBeast=B.units.find(candidate=>candidate.neutralBeast&&candidate.owner===1);
+    B.outerEffects.relicHooks={};
+    B.round=B.mapItemState.nextSpawnRound;
+    GameMapItemRuntime.endRound();
+    const spawned=B.temporaryItems.map(item=>({typeId:item.typeId,cell:[item.cell.r,item.cell.c]}));
+    const spawnedItems=[...B.temporaryItems];
+    const actionUnits=B.units.filter(candidate=>candidate.owner===1&&!candidate.dead&&candidate.move>0).slice(0,3);
+    actionUnits.forEach((candidate,index)=>candidate.actionLogic=index===0?"item":"expand");
+    const actionTarget=B.cells.filter(cell=>!cell.ground&&!cell.well&&!cell.mapItem&&!cell.crystal)
+      .map(cell=>({cell,distance:hexDistance(actionUnits[0].cell,cell)}))
+      .filter(entry=>entry.distance>=2&&entry.distance<=4)
+      .sort((left,right)=>left.distance-right.distance||left.cell.r-right.cell.r||left.cell.c-right.cell.c)[0]?.cell;
+    const actionItem={id:"smoke-action-item",typeId:"weapon-module",cell:actionTarget,claimantUnitId:null,claimOwner:0,progress:0,required:3};
+    actionTarget.mapItem=actionItem;B.temporaryItems=[actionItem];
+    const actionPlans=actionUnits.map(candidate=>planSpiritAction(candidate));
+    const itemSeekers=actionPlans.filter(plan=>plan.reason.startsWith("临时物品任务")).length;
+    actionTarget.mapItem=null;B.temporaryItems=spawnedItems;
+    const unit=B.units.find(candidate=>candidate.owner===1&&!candidate.dead);
+    B.player.ink=0;
+    const before={ink:B.player.ink,attack:unit.attack,maxHp:unit.maxHp,shield:unit.shield,
+      crystal:(B.spatial.regions.list("crystal")||[]).length,units:B.units.length};
+    const activate=typeId=>GameMapItemRuntime.activate({typeId,cell:unit.cell},unit);
+    activate("ink-bottle");activate("recycler");activate("weapon-module");activate("shelter-umbrella");
+    activate("warp-beacon");activate("copier");
+    paintContinuousArea(unit.cell,1,8,{radiusU:2,source:"map-item-audit"});
+    activate("fine-circle");
+    const paintBefore=B.spatial.paint.measure().player;
+    activate("ink-bomb");
+    const paintAfter=B.spatial.paint.measure().player;
+    activate("release-beast");
+    B.busy=true;
+    const openedWarp=GameMapItemRuntime.prepareTurn(1,{automated:false})&&B.selected?.kind==="mapItemWarp";
+    const warpCell=B.cells.find(cell=>GameMapItemRuntime.legalWarpCell(unit,cell)&&cell!==unit.cell);
+    const warped=finishMapItemWarp(warpCell);
+    const openedCopy=B.selected?.kind==="mapItemCopy"&&modalAction?.kind==="mapItemCopy";
+    const copied=confirmMapItemCopy(CARDS.alisa[0].name);
+    const temporary=B.player.draw.at(-1)?.temporary===true;
+    drawBattle();
+    const beast=B.units.find(candidate=>candidate.neutralBeast);
+    return {
+      definitions:GameMapItemSystem.definitions().length,nextSpawnRound:B.mapItemState.nextSpawnRound,
+      activeCap:B.mapItemState.activeCap,withinCap:B.temporaryItems.length<=B.mapItemState.activeCap,itemSeekers,
+      asset,atlasSafe,openingBeast:openingBeast&&{owner:openingBeast.owner,column:openingBeast.cell.c},spawned,before,
+      ink:B.player.ink,attack:unit.attack,maxHp:unit.maxHp,shield:unit.shield,
+      recycler:B.player.freeSacrifices,crystal:(B.spatial.regions.list("crystal")||[]).length,
+      paintBefore,paintAfter,choices:B.player.mapItemChoices.length,
+      openedWarp,warped,openedCopy,copied,temporary,busy:B.busy,
+      beast:beast&&{hp:beast.hp,attack:beast.attack,move:beast.move,paint:beast.paint,frame:beast.mapSpriteFrame}
+    };
+  })()`);
+  await delay(150);
+  await screenshot(client,".tmp-map-items.png");
+  if(mapItemAudit.definitions!==9||mapItemAudit.activeCap!==3||!mapItemAudit.withinCap||!mapItemAudit.asset.loaded||mapItemAudit.asset.width<1000||!mapItemAudit.atlasSafe||
+    mapItemAudit.openingBeast?.owner!==1||mapItemAudit.openingBeast?.column<30||!mapItemAudit.spawned.length||mapItemAudit.itemSeekers!==1||mapItemAudit.ink<=mapItemAudit.before.ink||
+    mapItemAudit.attack!==mapItemAudit.before.attack+2||mapItemAudit.maxHp!==mapItemAudit.before.maxHp+3||
+    mapItemAudit.shield!==mapItemAudit.before.shield+3||mapItemAudit.recycler!==2||
+    mapItemAudit.crystal<=mapItemAudit.before.crystal||mapItemAudit.paintAfter<=mapItemAudit.paintBefore||
+    !mapItemAudit.openedWarp||!mapItemAudit.warped||!mapItemAudit.openedCopy||!mapItemAudit.copied||
+    !mapItemAudit.temporary||mapItemAudit.choices!==0||mapItemAudit.busy||
+    mapItemAudit.beast?.hp!==15||mapItemAudit.beast?.move!==2||mapItemAudit.beast?.paint!==1||
+    mapItemAudit.beast?.frame!==9){
+    throw new Error(`Map item audit failed: ${JSON.stringify(mapItemAudit)}`);
+  }
+  const enemySkillAudit=await client.evaluate(`(()=>["sina","fine","alisa"].map(enemyRole=>{
+    chooseRole("20735");chooseOpponent(enemyRole);startBattle();B.global=1;
+    try{
+      return {enemyRole,used:tryEnemySkill(),error:null};
+    }catch(error){
+      return {enemyRole,used:false,error:String(error?.stack||error)};
+    }
+  }))()`);
+  if(enemySkillAudit.some(result=>result.error)){
+    throw new Error(`Enemy skill audit failed: ${JSON.stringify(enemySkillAudit)}`);
+  }
+  const aiStrategyAudit=await client.evaluate(`(()=>{
+    const roles=GameAIStrategyRegistry.ids().sort();
+    const intents=roles.map(enemyRole=>{
+      chooseRole(enemyRole==="20735"?"alisa":"20735");
+      chooseOpponent(enemyRole);startBattle();
+      try{
+        refreshSummonIntents();
+        return {
+          enemyRole,count:B.intents.length,
+          complete:B.intents.every(intent=>Number.isInteger(intent.instanceId)&&
+            typeof intent.name==="string"&&typeof intent.targetHint==="string"),
+          error:null
+        };
+      }catch(error){
+        return {enemyRole,count:B.intents.length,complete:false,error:String(error?.stack||error)};
+      }
+    });
+    const first={id:1,priority:0,order:2};
+    const second={id:2,priority:1,order:0};
+    const third={id:3,priority:1,order:1};
+    const frenzy=GameFrenzyPlanner.choosePlay([third,second,first],instance=>
+      instance===first?null:{instanceId:instance.id});
+    return {roles,intents,frenzy};
+  })()`);
+  if(aiStrategyAudit.roles.join(",")!=="20735,alisa,fine,sina"||
+    aiStrategyAudit.intents.some(result=>result.error||result.count!==3||!result.complete)||
+    aiStrategyAudit.frenzy?.instanceId!==2){
+    throw new Error(`AI strategy audit failed: ${JSON.stringify(aiStrategyAudit)}`);
+  }
+  const discardCancelAudit=await client.evaluate(`(()=>{
+    chooseRole("alisa");chooseOpponent("20735");startBattle();B.player.ink=100;
+    const def=CARDS.alisa.find(card=>card.name==="蛇蜕魔盒");
+    let inst=[...B.player.hand,...B.player.draw].find(card=>getDef(card)===def);
+    if(!B.player.hand.includes(inst)){
+      const displaced=B.player.hand.pop();B.player.draw.push(displaced);
+      B.player.draw.splice(B.player.draw.indexOf(inst),1);B.player.hand.push(inst);
+    }
+    const target=B.cells.find(cell=>validateTarget(def,1,cell));
+    const before={ink:B.player.ink,hand:B.player.hand.map(card=>card.id),global:B.global};
+    selectCard(inst.id);const played=playSelectedCard(target);
+    const opened=modalAction?.kind==="cardDiscard";
+    const choices=modalAction?.choices.length||0;
+    const cancelled=cancelCardDiscardPick();
+    return {
+      played,opened,choices,cancelled,
+      modalOpen:document.getElementById("modal").classList.contains("open"),
+      selected:B.selected,ink:B.player.ink,hand:B.player.hand.map(card=>card.id),global:B.global,before
+    };
+  })()`);
+  if(!discardCancelAudit.played||!discardCancelAudit.opened||discardCancelAudit.choices!==4||
+    !discardCancelAudit.cancelled||discardCancelAudit.modalOpen||discardCancelAudit.selected!==null||
+    discardCancelAudit.ink!==discardCancelAudit.before.ink||
+    discardCancelAudit.global!==discardCancelAudit.before.global||
+    JSON.stringify(discardCancelAudit.hand)!==JSON.stringify(discardCancelAudit.before.hand)){
+    throw new Error(`Card discard cancellation failed: ${JSON.stringify(discardCancelAudit)}`);
+  }
+  const alisaSummonNames=await client.evaluate(`CARDS.alisa.filter(card=>card.target==="summon").map(card=>card.name)`);
+  const summonTurnRuns=[];
+  for(const summonName of alisaSummonNames){
+    const injectRenderFailure=summonTurnRuns.length===0;
+    const started=await client.evaluate(`(()=>{
+      chooseRole("alisa");chooseOpponent("20735");startBattle();
+      B.player.ink=100;
+      const def=CARDS.alisa.find(card=>card.name===${JSON.stringify(summonName)});
+      let inst=[...B.player.hand,...B.player.draw].find(card=>getDef(card)===def);
+      if(!B.player.hand.includes(inst)){
+        const displaced=B.player.hand.pop();B.player.draw.push(displaced);
+        B.player.draw.splice(B.player.draw.indexOf(inst),1);B.player.hand.push(inst);
+      }
+      const target=B.cells.find(cell=>validateTarget(def,1,cell));
+      selectCard(inst.id);
+      const originalUpdateUI=updateUI;
+      let renderFailureInjected=false;
+      if(${injectRenderFailure})updateUI=()=>{
+        renderFailureInjected=true;
+        throw new Error("injected post-summon render failure");
+      };
+      const played=playSelectedCard(target);
+      let discardPrompt=null;
+      if(modalAction?.kind==="cardDiscard"){
+        discardPrompt={choices:modalAction.choices.length,confirmed:false};
+        const choice=modalAction.choices[0];
+        toggleCardDiscardPick(choice.id,true);
+        discardPrompt.confirmed=confirmCardDiscardPick();
+      }
+      updateUI=originalUpdateUI;
+      return {played,renderFailureInjected,discardPrompt,name:def.name,target:[target.r,target.c],global:B.global,current:B.current,busy:B.busy};
+    })()`);
+    let flow=null;
+    for(let attempt=0;attempt<200;attempt++){
+      await delay(100);
+      flow=await client.evaluate(`({
+        global:B.global,current:B.current,busy:B.busy,ended:B.ended,
+        units:B.units.filter(unit=>!unit.dead).length,
+        phase:document.getElementById("phaseText").textContent,
+        technicalErrorLog:document.getElementById("log").textContent.includes("出现异常"),
+        endTurnDisabled:document.querySelector("#turnPanel button")?.disabled??null
+      })`);
+      if(flow.ended||(flow.global>=2&&flow.current===1&&!flow.busy))break;
+    }
+    summonTurnRuns.push({started,flow});
+    if(!started.played||!flow||flow.ended||flow.global<2||flow.current!==1||flow.busy||
+      flow.technicalErrorLog||flow.endTurnDisabled){
+      const turnErrors=client.events.filter(event=>event.method==="Runtime.exceptionThrown")
+        .map(event=>event.params.exceptionDetails.text);
+      throw new Error(`Single battle summon turn failed: ${JSON.stringify({started,flow,turnErrors})}`);
+    }
+  }
+  if(!summonTurnRuns[0]?.started.renderFailureInjected){
+    throw new Error("Post-summon render failure recovery was not exercised.");
+  }
+  const moltingDiscard=summonTurnRuns.find(run=>run.started.name==="蛇蜕魔盒")?.started.discardPrompt;
+  if(moltingDiscard?.choices!==4||!moltingDiscard.confirmed){
+    throw new Error(`Molting box discard prompt failed: ${JSON.stringify(moltingDiscard)}`);
+  }
+  const outerBattleStarted=await client.evaluate(`(()=>{
+    outerRunState=null;safeStorageWrite(OUTER_RUN_KEY,null);resetRuntimeRun();
+    chooseRole("alisa");enterMageHall();startRogueRun();
+    selectOuterRouteNode(GameRunRouteSystem.availableNodes(outerRunState.route)[0].id);
+    const opponent=outerAvailableOpponents()[0];
+    chooseOpponent(opponent);startBattle();
+    B.settlementLimit=2;B.player.ink=100;
+    B.spatial.paint.apply({
+      shape:GameContinuousGeometry.rect({x:30,y:15},60,30),owner:1,kind:"effect",strength:1
+    });
+    const def=CARDS.alisa.find(card=>card.name==="贪婪储蓄罐");
+    let inst=[...B.player.hand,...B.player.draw].find(card=>getDef(card)===def);
+    const currentZone=B.player.hand.includes(inst)?B.player.hand:B.player.draw;
+    currentZone.splice(currentZone.indexOf(inst),1);B.player.hand.push(inst);
+    const target=B.cells.find(cell=>validateTarget(def,1,cell));
+    selectCard(inst.id);const played=playSelectedCard(target);
+    return {played,opponent,phase:outerRunState.phase,battleIndex:outerRunState.battleIndex};
+  })()`);
+  let outerBattleEnded=null;
+  for(let attempt=0;attempt<200;attempt++){
+    await delay(100);
+    outerBattleEnded=await client.evaluate(`({
+      ended:B.ended,global:B.global,busy:B.busy,winner:battleResultState?.winner||null,
+      resultOpen:document.getElementById("modal").classList.contains("battle-result-open")
+    })`);
+    if(outerBattleEnded.ended&&outerBattleEnded.resultOpen)break;
+  }
+  const outerBattleReward=await client.evaluate(`(()=>{
+    const resolved=resolveOuterBattleResult(battleResultState?.winner);
+    return {
+      resolved,phase:outerRunState?.phase,battleIndex:outerRunState?.battleIndex,
+      battles:outerRunState?.battleHistory.length,encountered:outerRunState?.encounteredOpponentIds.length,
+      rewardOpen:document.getElementById("modal").classList.contains("open")
+    };
+  })()`);
+  if(!outerBattleStarted.played||outerBattleStarted.phase!=="battle"||!outerBattleEnded?.ended||
+    outerBattleEnded.winner!==1||!outerBattleEnded.resultOpen||!outerBattleReward.resolved||
+    outerBattleReward.phase!=="reward"||outerBattleReward.battleIndex!==1||
+    outerBattleReward.battles!==1||outerBattleReward.encountered!==1||!outerBattleReward.rewardOpen){
+    throw new Error(`Outer-loop single battle flow failed: ${JSON.stringify({outerBattleStarted,outerBattleEnded,outerBattleReward})}`);
+  }
   await client.send("Page.navigate", {url: spinePreviewUrl});
   let previewReady = false;
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -1431,6 +1910,9 @@ try {
   }
   await delay(500);
   const previewIdle = await client.evaluate(`GameSpinePreview.snapshot()`);
+  if(previewIdle.length!==15||previewIdle.filter(item=>item.id.startsWith("alisa.")).length!==12){
+    throw new Error(`Alisa Spine preview coverage failed: ${JSON.stringify(previewIdle.map(item=>item.id))}`);
+  }
   await screenshot(client, ".tmp-spine-preview-idle.png");
   await client.evaluate(`GameSpinePreview.setAnimation("move")`);
   await delay(350);
@@ -1447,7 +1929,7 @@ try {
 
   const runtimeErrors = client.events.filter(event => event.method === "Runtime.exceptionThrown")
     .map(event => event.params.exceptionDetails.text);
-  console.log(JSON.stringify({registration, spineRuntime, spineAssetCoverage, deck, room, battle, unitHover, spineHover, coordinateHover, wellHover, brushPreview, motionPlayback, effects, droneUi, archive, narrow, archiveResolution, archiveRules, matrixRules, crystalImmunity, areaPurgePerformance, frontierSeeking, materialEffects, fineContinuousEffects, fineCardAudit, sinaCardAudit, settlementUi, spinePreview, runtimeErrors}, null, 2));
+  console.log(JSON.stringify({registration, alisaUi, spineRuntime, spineAssetCoverage, deck, room, battle, unitHover, spineHover, coordinateHover, wellHover, brushPreview, motionPlayback, effects, droneUi, archive, narrow, archiveResolution, archiveRules, matrixRules, crystalImmunity, areaPurgePerformance, frontierSeeking, materialEffects, fineContinuousEffects, fineCardAudit, sinaCardAudit, settlementUi, alisaBattle, mapItemAudit, enemySkillAudit, aiStrategyAudit, discardCancelAudit, summonTurnRuns, outerBattleStarted, outerBattleEnded, outerBattleReward, spinePreview,runtimeErrors}, null, 2));
   client.close();
 } finally {
   browser.kill();

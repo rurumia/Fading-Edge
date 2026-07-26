@@ -69,6 +69,9 @@ CARDS.fine.forEach((d,i)=>{
 CARDS["20735"].forEach((d,i)=>{
   d.art=stripArt("images/20735_card_art_set.webp",i);
 });
+CARDS.alisa.forEach((d,i)=>{
+  d.art=stripArt("images/alisa_card_art_set.png",i);
+});
 
 function cardFooter(d){
   if(d.stats)return `<span class="card-stat"><b>攻</b> ${d.stats.attack}</span>
@@ -116,6 +119,7 @@ function makeInstance(def,index){
     priority:index%10,
     order:index,
     protected:false,
+    actionLogic:def.target==="summon"?GameSpiritActionStrategies.normalize(def.stats?.ai||"avoid"):null,
     handTurns:0,
     archive:null
   };

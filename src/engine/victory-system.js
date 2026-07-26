@@ -27,11 +27,18 @@ function infiltration(){
 
 function updateWells(){
   B.wells.forEach(w=>{
-    const ns=neighbors(w.cell);
-    const captureCount=Math.ceil(ns.length*.66);
-    const playerCount=ns.filter(c=>c.owner===1).length;
-    const enemyCount=ns.filter(c=>c.owner===2).length;
-    const surrounded=ns.length&&playerCount>=captureCount?1:ns.length&&enemyCount>=captureCount?2:0;
+    let surrounded=0;
+    if(B.spatial?.paint&&typeof GameWellControlSystem!=="undefined"){
+      const position=GameBattlefieldAdapter.cellToWorld(w.cell);
+      w.ringControl=GameWellControlSystem.ringControl(B.spatial.paint,position);
+      surrounded=GameWellControlSystem.controllingOwner(w.ringControl);
+    }else{
+      const ns=neighbors(w.cell);
+      const captureCount=Math.ceil(ns.length*.66);
+      const playerCount=ns.filter(c=>c.owner===1).length;
+      const enemyCount=ns.filter(c=>c.owner===2).length;
+      surrounded=ns.length&&playerCount>=captureCount?1:ns.length&&enemyCount>=captureCount?2:0;
+    }
     if(!surrounded){w.pending=0;return}
 
     if(w.owner===0){
@@ -59,6 +66,8 @@ function counts(){
 }
 
 function checkVictory(){
+  if(GameElitBossSystem?.checkVictory(B)){endBattle(1,"终雨稳定性终检完成");return true}
+  if(B.isElitBoss)return false;
   const c=counts();
   if(c.p>RULES.total*.8){endBattle(1,"玩家区域严格超过 80%");return true}
   if(c.e>RULES.total*.8){endBattle(2,"敌人区域严格超过 80%");return true}
@@ -83,8 +92,8 @@ function battleResultMarkup(state){
       <p>中立：${c.n.toFixed(1)} U²</p>
     </div>
     ${winner===1
-      ?`<button onclick="showRewards()">选择奖励</button>`
-      :`<button onclick="clearBattleResult();closeModal();enterRoom()">返回房间地图</button>`}
+      ?`<button onclick="${typeof outerRunState!=="undefined"&&outerRunState?"resolveOuterBattleResult(1)":"showRewards()"}">${B?.isBoss?"完成 Boss 战":"选择奖励"}</button>`
+      :`<button onclick="${typeof outerRunState!=="undefined"&&outerRunState?"resolveOuterBattleResult(2)":"clearBattleResult();closeModal();enterRoom()"}">${typeof outerRunState!=="undefined"&&outerRunState?"结束本次观测":"返回房间地图"}</button>`}
     <button onclick="clearBattleResult();closeModal();showScreen('menu')">返回主菜单</button>
   `;
 }
@@ -135,24 +144,32 @@ function endBattle(winner,reason){
 
 function showRewards(){
   clearBattleResult();
-  const own=shuffle(CARDS[run.role],B.rng).slice(0,2);
-  const enemy=shuffle(CARDS[opponentRole(run.role)],B.rng)
+  const outerRewards=typeof outerRewardDefinitions==="function"?outerRewardDefinitions():null;
+  const own=outerRewards?[]:shuffle(CARDS[run.role],B.rng).slice(0,2);
+  const enemy=outerRewards?[]:shuffle(CARDS[opponentRole(run.role)],B.rng)
     .filter(x=>!own.some(y=>y.name===x.name)).slice(0,1);
-  const rewards=[...own,...enemy];
+  const rewards=outerRewards||[...own,...enemy];
+  const eliteRelic=outerRewards&&typeof outerEliteArtifactRewardDefinition==="function"?outerEliteArtifactRewardDefinition():null;
 
   openModal(`
     <h1>选择一张奖励卡</h1>
+    ${eliteRelic?eliteRelic.definition?`<article class="elite-relic-reward">${artifactIconMarkup(eliteRelic.definition)}<div><span>精英额外奖励</span><b>${eliteRelic.definition.name}</b><small>${eliteRelic.definition.description}</small></div></article>`:`<p class="settlement-reward">精英遗珍已全部取得，改为获得 ${eliteRelic.reward.currency} 塔币。</p>`:""}
     <div class="reward-grid">
       ${rewards.map(d=>cardVisual(d,{
         className:"reward-card",
         attributes:`onclick="takeReward('${d.name.replaceAll("'","\\'")}')" tabindex="0"`
       })).join("")}
     </div>
+    ${outerRewards?`<button class="reward-skip" onclick="skipOuterReward()">跳过奖励</button>`:""}
   `);
 }
 
 function takeReward(name){
   const d=CARD_MAP.get(name);
+  if(typeof outerRunState!=="undefined"&&outerRunState?.phase==="reward"){
+    completeOuterReward(name);
+    return;
+  }
   const deck=run.decks[run.role];
   deck.push(makeInstance(d,deck.length));
   run.rewards++;run.battles++;

@@ -33,13 +33,16 @@ function createSide(owner,role,deck,rng){
 function startBattle(){
   clearBattleResult?.();
   closeModal?.();
-  const seed=(Date.now()&0x7fffffff);
+  const prepared=typeof prepareOuterBattle==="function"?prepareOuterBattle(run.opponentRole):null;
+  if(prepared===false)return;
+  const context=prepared||((typeof currentOuterBattleContext==="function"&&currentOuterBattleContext())||null);
+  const seed=context?.seed??(Date.now()&0x7fffffff);
   const rng=seeded(seed);
   const map=createCells();
   const enemyRole=opponentRole(run.role);
 
   B={
-    seed,rng,
+    seed,rng,startedAt:Date.now(),
     cells:map.cells,cellMap:map.map,
     wells:[],units:[],
     player:createSide(1,run.role,run.decks[run.role],rng),
@@ -52,7 +55,19 @@ function startBattle(){
     frenzyStart:battleSettings.frenzy,
     fastFrenzyStart:battleSettings.frenzy+20,
     settlementLimit:battleSettings.settlement,
-    speed:1,
+    speed:GamePresentationSettingsSystem.battleSpeed(presentationSettings),
+    awaitingFrenzyStep:false,
+    isBoss:Boolean(context?.boss),
+    isElite:Boolean(context?.elite),
+    enemyEnhancement:context?.enemyEnhancement||null,
+    chapterBoss:context?.chapterBoss||null,
+    isTraceBoss:Boolean(context?.traceBoss?.active),
+    traceBossId:context?.traceBoss?.id||null,
+    isElitBoss:Boolean(context?.elitBoss?.active),
+    elitBossId:context?.elitBoss?.id||null,
+    challengeDepth:Math.max(0,Math.min(10,Number(context?.challengeDepth)||0)),
+    startProtocol:context?.protocol||null,
+    outerEffects:{...(context?.outerEffects||{})},
     camera:{scale:1,ox:0,oy:0},
     dirty:true
   };
@@ -61,14 +76,43 @@ function startBattle(){
     regions:continuousRegions,
     paint:GamePaintField.create({regions:continuousRegions})
   };
-
   generateWells();
   spawnInitialUnits();
+  if(B.isBoss){
+    B.enemy.ink+=10;
+    B.units.filter(unit=>unit.owner===2).forEach(unit=>unit.shield++);
+    addLog("Boss规则：敌方初始获得5墨水，三名初始书灵各获得1层护盾。","b");
+  }
+  GameTraceBossSystem?.applyBattleStart(B,{log:addLog});
+  GameElitBossSystem?.applyBattleStart(B,{log:addLog});
+  GameChapterBossSystem?.applyBattleStart(B,B.chapterBoss,{log:addLog});
+  GameObservationChallengeSystem?.applyBattleStart(B,{log:addLog});
+  GameEnemyEnhancementSystem?.applyBattleStart(B,context?.enemyEnhancement,{log:addLog});
+  GameMapItemRuntime.initialize(B);
+  const outerEffects=B.outerEffects||{};
+  if(outerEffects.narrativeMode){
+    B.settlementLimit+=10;
+    addLog("叙事模式：初始资源提高，面积结算延后 10 个行动。","p");
+  }
+  if(outerEffects.initialCap)B.player.cap+=outerEffects.initialCap*2;
+  const relicCap=GameRelicMechanismSystem?.applyNumber(outerEffects.relicHooks,"battleSetup",0,{owner:1})||0;
+  if(relicCap){B.player.cap+=relicCap*2;B.player.relicTemporaryCap=(B.player.relicTemporaryCap||0)+relicCap*2;}
+  if(outerEffects.startInk)B.player.ink=Math.min(B.player.cap,B.player.ink+outerEffects.startInk*2);
+  if(outerEffects.openingShield)B.units.filter(unit=>unit.owner===1).forEach(unit=>unit.shield+=outerEffects.openingShield);
+  if(outerEffects.initialCap||outerEffects.startInk||outerEffects.openingShield){
+    addLog(`外循环构筑：墨水 +${outerEffects.startInk||0}，上限 +${outerEffects.initialCap||0}，初始护盾 +${outerEffects.openingShield||0}。`,"p");
+  }
   drawTo(B.player,5);
   drawTo(B.enemy,5);
   refillIntents();
 
   showScreen("battle");
+  const protocolPanel=document.getElementById("enemyProtocolPanel");
+  if(protocolPanel){
+    const publicRules=[B.enemyEnhancement&&`<b>敌方强化协议 · ${B.enemyEnhancement.name}</b><div>${B.enemyEnhancement.effectText}</div>`,B.chapterBoss&&`<b>角色检验 · ${B.chapterBoss.name}</b><div>${B.chapterBoss.effectText}</div>`].filter(Boolean);
+    protocolPanel.hidden=!publicRules.length;
+    protocolPanel.innerHTML=publicRules.join("");
+  }
   syncBattleSettingControls();
   setupCanvas();
   centerCamera();

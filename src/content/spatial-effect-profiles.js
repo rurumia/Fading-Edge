@@ -13,7 +13,11 @@
     "维护子机-α","循环泵站","应急发电机","废料堆","标准巡逻兵·A型","净化单元·Mk-II","量产无人机","拦截无人机·Σ型","涂装无人机·Δ型","修复无人机·Ω型",
     "系统维护","区域净化协议","紧急冷却","备用能源调配","防御矩阵","效率优化指令","超维归档：奇点"
   ];
-  const SUMMONS = new Set([...SINA.slice(0, 10), ...FINE.slice(0, 10), ...ROLE_20735.slice(0, 10)]);
+  const ALISA = [
+    "贪婪储蓄罐","纺毒灵枢","蛇蜕魔盒","自动售票机","提线舞女","毒牙铁处女","微缩娃娃屋","提线双子","惊吓小丑盒","盲眼蛇卫","禁忌拼图：缝合巨怪“衔尾”",
+    "蛇吻","移花接木","谢幕断头台","替罪木偶戏","人偶诅咒","绿鳞迷宫"
+  ];
+  const SUMMONS = new Set([...SINA.slice(0, 10), ...FINE.slice(0, 10), ...ROLE_20735.slice(0, 10), ...ALISA.slice(0, 11)]);
   const definitions = new Map();
 
   function define(name, settings = {}) {
@@ -31,7 +35,7 @@
     }));
   }
 
-  [...SINA, ...FINE, ...ROLE_20735].forEach(name => define(name));
+  [...SINA, ...FINE, ...ROLE_20735, ...ALISA].forEach(name => define(name));
   const override = (name, settings) => define(name, settings);
 
   override("冲锋白雀", {target:"point",shape:"path",rangeU:4,animation:"move"});
@@ -68,11 +72,18 @@
   override("防御矩阵", {target:"friendlyBoundary",shape:"rect",widthU:2,heightU:.8});
   override("效率优化指令", {target:"allFriendly",shape:"none"});
   override("超维归档：奇点", {target:"discardCards",shape:"none"});
+  override("蛇吻", {target:"enemyUnit",shape:"body",animation:"ability"});
+  override("移花接木", {target:"friendlyConstructAndEnemy",shape:"body",animation:"move"});
+  override("谢幕断头台", {target:"enemyUnit",shape:"body",animation:"attack"});
+  override("替罪木偶戏", {target:"reaction",shape:"none",animation:"shield"});
+  override("人偶诅咒", {target:"enemyUnit",shape:"body",animation:"transform"});
+  override("绿鳞迷宫", {target:"point",shape:"circle",radiusU:3,animation:"ability"});
 
   const skills = Object.freeze([
     Object.freeze({id:"tailwind",name:"起风",target:"friendlyGround",shape:"body",animation:"takeoff",completeInside:true}),
     Object.freeze({id:"closeReading",name:"精读",target:"friendlyPoint",shape:"circle",radiusU:1.5,animation:"ability",completeInside:true}),
-    Object.freeze({id:"archive",name:"归档",target:"handCard",shape:"snapshot",animation:"ability",completeInside:false})
+    Object.freeze({id:"archive",name:"归档",target:"handCard",shape:"snapshot",animation:"ability",completeInside:false}),
+    Object.freeze({id:"stringPlay",name:"牵丝戏",target:"friendlyPoint",shape:"body",animation:"ability",completeInside:true})
   ]);
   const skillById = new Map(skills.map(profile => [profile.id, profile]));
 

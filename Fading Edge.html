@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<!-- Local launch entry: double-click this file after cloning the repository. -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>褪色边缘 | Fading Edge</title>
+<meta name="application-name" content="Fading Edge">
+<link rel="stylesheet" href="src/styles/main.css">
+<link rel="stylesheet" href="src/styles/archive-hand.css">
+</head>
+<body>
+
+<section id="menu" class="screen active center-screen">
+  <div class="title">褪色边缘</div>
+  <div class="subtitle">纸墨、书灵与区域控制 · v0.3.0</div>
+  <div class="menu-actions">
+    <button onclick="beginOuterJourney()">进入法师之塔</button>
+    <button id="continueRunButton" onclick="continueOuterJourney()" hidden>继续本次观测</button>
+    <button onclick="openSaveManager()">存档管理</button>
+    <button onclick="openPresentationSettings()">辅助与演出设置</button>
+    <button onclick="confirmNewGame()">从头开始</button>
+    <button onclick="openHelp()">规则说明</button>
+  </div>
+  <p id="menuProfileSummary" class="small"></p>
+  <section class="changelog" aria-label="更新日志">
+    <div class="changelog-header"><h2>更新日志</h2></div>
+    <article class="changelog-entry">
+      <time datetime="2026-07-26">2026-07-26 · v0.3.0 正式完成版</time>
+      <ul>
+        <li>补齐 40 个通用事件与 16 个角色事件，三幕六类节点内容达到正式门禁。</li>
+        <li>四名角色分别拥有公开规则的章节检验 Boss；艾丽特终雨检验、第二周目预案与三个结局保持独立。</li>
+        <li>新增正式档案台，统一提供 Run 复盘、seed 回看、卡牌/敌方/遗珍图鉴、成就和挑战记录。</li>
+        <li>完成 v0.2.1-v0.2.9 档案迁移、损坏存档备份恢复及正式版辅助功能收口。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-26">2026-07-26 · v0.2.9 RC1 内容冻结</time>
+      <ul>
+        <li>加入 0.5×、1×、2×、4× 战斗速度，以及狂热连续、逐行动确认和快速结算三种推进方式。</li>
+        <li>敌方意图公开选择原因、目标范围和战场危险区；强化协议的名称、效果和实际数值继续全程显示。</li>
+        <li>新增色觉纹理、阵营边界、字号、闪烁、震动、动态模糊、减少动态与按键重映射设置。</li>
+        <li>剧情加入逐句阅读、自动播放、跳过、摘要、历史与回看；旧版手动存档可迁移并保留最近备份。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-26">2026-07-26 · v0.2.8 自证期与终雨检验</time>
+      <ul>
+        <li>新增四章自证记录与艾丽特“终雨守望者”三阶段最终战，蓝雨、伞域路线、玫瑰锚和终检条件全程公开。</li>
+        <li>加入封存、继承、共建三个可选结局；结局后法师塔稳定、开放自由远征，并仅立项创世引擎“空白蓝图”。</li>
+        <li>补齐七件单级锚印遗珍，覆盖路线揭示、休整、商店、事件、战斗临时上限与观测结算。</li>
+        <li>开放挑战深度 0-10、十条规则覆写、八个固定残局与离线每周 seed；精英强化协议现在公开名称、精确效果与实际数值。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-26">2026-07-26 · v0.2.6 建塔期</time>
+      <ul>
+        <li>加入七章确定性建塔剧情，从邀请函、第一次返回和首个设施推进至琳的晚宴与法师塔最小稳定。</li>
+        <li>大厅新增建塔目标与进度；关键剧情使用琳、菲涅及塔内场景插画，并支持中途存档恢复。</li>
+        <li>塔内名册、风险评估和晚宴条款分别管理成员归属、研究动机与合作权限，不提前揭示后续身份谜题。</li>
+        <li>完成 25 个锚印遗珍机制接口及临时物品上限、刷新、固定生成和触发产物排除规则。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-26">2026-07-26 · v0.2.5 人物、房间与合作关系</time>
+      <ul>
+        <li>完成 24 个通用事件、16 个角色事件、16 件唯一锚印遗珍及完整奖励、商店与休整构筑经济。</li>
+        <li>法师大厅扩展为五项四级设施，加入四类永久资源、32 段记忆、12 项证明和战斗档案。</li>
+        <li>开放五个角色房间；角色资料改为随剧情证据逐步确认，未发现的信息不再提前展示。</li>
+        <li>新增三槽手动存档与“从头开始”，回塔剧情限制为最多一段主线和一段角色内容。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-26">2026-07-26 · v0.2.2 三幕路线</time>
+      <ul>
+        <li>一次观测扩展为落笔、定界、稳定试验三幕，每条路线包含 6-7 场战斗与 3-4 个非战斗节点。</li>
+        <li>新增分支路线图、精英战、休整节点及统一节点预览，路线与节点选择由 seed 固定并支持断点恢复。</li>
+        <li>加入新塔初期、边界测量和雾中基座三段剧情事件，并保留后续身份谜题的证据入口。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-25">2026-07-25 · v0.2.1 最小外循环</time>
+      <ul>
+        <li>加入主菜单、角色与协议准备、简易法师大厅，以及四战三事件一商店的最小观测流程。</li>
+        <li>观测结束后结算存在锚点与记忆回想，修复源初墨水工坊，并完成四个角色房间对话。</li>
+        <li>四场战斗面对四名不同角色，第四名对手成为 Boss；节点与结算支持本地存档恢复。</li>
+        <li>阿丽莎完整卡组接入正式卡图与书灵动画资源。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-23">2026-07-23 · v0.2.0 连续战场优化</time>
+      <ul>
+        <li>优化大范围空间效果与区域净化协议：使用高分辨率行区间遮罩、形状缓存和批量区域裁剪，结晶共鸣、奥术结晶界与净化带不再因后期墨迹堆积卡顿。</li>
+        <li>统一连续笔刷表现：书灵移动使用平滑曲线，笔刷法线连续跟随路径，加入线性笔压、类别笔刷和高分辨率涂色；墨迹边缘改为柔边毛笔效果。</li>
+        <li>完成卷轴战场视觉整合：卷轴背景、近大远小透视、圆形判定投影、Spine 书灵与墨井 billboard 显示、墨井状态切换及结算界面缩放。</li>
+        <li>补全连续空间卡牌规则：精研、噤声、永恒结晶、真理之墙和结晶效果均使用圆形或连续墨迹区域；真理之墙及其他结晶区域允许召唤书灵，禁法区仍禁止召唤。</li>
+        <li>新增书灵、墨井和敌方召唤意图悬浮卡，显示动态攻/耐/移/涂色变化；战场左上角新增鼠标世界坐标显示，精度为 0.1U。</li>
+        <li>修复敌方召唤意图越界、失效目标不重选、归档意图阻塞普通行动及真理之墙相关召唤问题。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-22">2026-07-22 · v0.2.0 连续卷轴战场</time>
+      <ul>
+        <li>战场改为 60U × 30U 连续卷轴，使用 1920 × 960 高精度控制场计算占领面积、浸润与胜负。</li>
+        <li>接入 terrain、Spine、overlay 三层同步画布，书灵沿完整路径连续移动并同步落墨。</li>
+        <li>51 张卡牌和 3 个角色技能完成连续空间配置；归档目标保存定点世界坐标。</li>
+        <li>33 个书灵模板均已接入独立 Spine 资源与专属动作。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-21">2026-07-21 · 20735 与对手选择</time>
+      <ul>
+        <li>新增角色 20735、归档技能、完整 17 张卡牌、专属立绘头像与卡图合集。</li>
+        <li>新增独立归档区、奇点顺序结算、废料精炼、无人机协同、净化层与双格防御工事。</li>
+        <li>战斗房间新增对手选择，可自由进行三名角色之间的对战及镜像战。</li>
+        <li>角色、卡牌效果、归档和对手选择改为独立注册模块，并修正窄屏战斗布局。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-20">2026-07-20 · 战斗规则与意图更新</time>
+      <ul>
+        <li>补齐两名角色共 34 张卡牌的战斗效果，修复飞行、降落、结晶、精研、代伤、禁行和资源结算等异常。</li>
+        <li>修复“精准俯冲”和“逻辑重构”的两阶段目标选择，非法目标不再提前消耗卡牌与墨水。</li>
+        <li>调整避战型书灵 AI：仅当 10 格内存在敌人时优先拉开距离，否则继续执行墨井接近和涂色扩张。</li>
+        <li>重构敌人意图：锁定具体手牌实例与目标，避免牌堆预告、重复预留和未来意图牌被错误牺牲。</li>
+        <li>修复护卫大天鹅等召唤意图无故失效的问题；下一意图为召唤牌时，战场以灰色图标标出锁定位置。</li>
+        <li>战斗侧栏新增狂热开始回合与结算回合上限设置，默认分别为 50 和 90。</li>
+        <li>统一六边形 axial 坐标、画面偏移与六方向定义，修复奇偶行斜向移动时侧向铺色错位及地图边缘方向跳转。</li>
+        <li>重构书灵行动 AI：先规划完整路径并模拟铺色、墨井、危险和攻击结果，再以字典序选择行动；支持稳定攻击目标和朝向。</li>
+        <li>调整书灵行动：拥有移动力且存在合法路径时每次行动必须移动，并加入接敌与前线推进评分；战斗日志不再显示内部行动计划。</li>
+        <li>修正菲涅“精读”：将半径 1 的完整 7 格永久设为精研区域，并为区域内己方书灵提供 1 层护盾。</li>
+        <li>新增模块化地图规则与行动影响评估：敌方意图、狂热和书灵移动会预测结晶格无法被涂色或重置，不再浪费改色效果。</li>
+        <li>自动出牌改为比较所有合法卡牌与目标的实际收益；召唤、禁行和噤声等非改色效果不会被结晶格错误判为无效。</li>
+        <li>角色、技能和对手关系改为注册式配置；角色选择页接入立绘，战斗顶部显示玩家与敌方头像，并支持图片缺失占位。</li>
+        <li>为全部 34 张卡牌接入卡图合集，并统一重排构筑、战斗手牌、详情与奖励卡面，补充角色主题边框、属性栏和响应式布局。</li>
+        <li>补充单位状态显示、卡牌规则文本和关键效果的脚本验证。</li>
+      </ul>
+    </article>
+  </section>
+</section>
+
+<section id="roles" class="screen center-screen">
+  <div class="menu-box">
+    <h1>选择角色</h1>
+    <div id="roleGrid" class="role-grid"></div>
+  </div>
+</section>
+
+<section id="deck" class="screen" style="flex-direction:column">
+  <div class="topbar">
+    <b>卡组构筑</b>
+    <span id="deckRole"></span>
+    <span class="grow"></span>
+    <button onclick="showScreen('roles')">返回角色选择</button>
+    <button onclick="enterMageHall()">确认构筑</button>
+  </div>
+  <div class="content deck-layout">
+    <div id="deckList" class="deck-list"></div>
+    <aside class="side-info">
+      <h2>起始协议</h2>
+      <div id="protocolOptions" class="protocol-options"></div>
+      <hr>
+      <h2>狂热设置</h2>
+      <p>自动出牌按优先级 <b>0 → 9</b>。</p>
+      <p>无法出牌时，自动牺牲按 <b>9 → 0</b>。</p>
+      <p id="archivePriorityHelp" hidden>20735自动归档按构筑数字 <b>0 → 9</b> 选择，敌方AI与狂热AI使用同一顺序。</p>
+      <p>蓝色墨滴允许牺牲；黄色锁标志代表保护。</p>
+      <p>同优先级使用当前卡组顺序。</p>
+      <hr>
+      <h3>操作</h3>
+      <p>使用 ↑ ↓ 调整卡牌顺序。下拉框调整自动优先级。</p>
+    </aside>
+  </div>
+</section>
+
+<section id="hall" class="screen outer-screen mage-hall-screen">
+  <div class="outer-shell hall-shell">
+    <header class="outer-header">
+      <div><p class="eyebrow">法师之塔</p><h1>中央大厅</h1></div>
+      <button onclick="showScreen('menu')">返回主菜单</button>
+    </header>
+    <div class="hall-layout">
+      <section class="hall-identity">
+        <div id="hallRolePortrait"></div>
+        <div><p class="eyebrow">本次观测者</p><h2 id="hallRoleName"></h2><p>起始协议：<b id="hallProtocol"></b></p></div>
+      </section>
+      <section class="hall-ledger" aria-label="永久档案摘要">
+        <div><span>存在锚点</span><b id="hallAnchors">0</b></div>
+        <div><span>当前记忆回想</span><b id="hallMemory">0</b></div>
+        <div><span>研究资料</span><b id="hallResearch">0</b></div>
+        <div><span>残页</span><b id="hallFragments">0</b></div>
+      </section>
+      <section class="observation-config" aria-label="观测设置">
+        <div><p class="eyebrow">观测模式</p><div id="observationModeOptions" class="segmented-options"></div></div>
+        <div><p class="eyebrow">观测深度</p><div id="observationDepthOptions" class="segmented-options"></div></div>
+        <div class="challenge-depth-control"><p class="eyebrow">挑战深度 <b id="challengeDepthValue">0</b></p><input id="challengeDepthInput" type="range" min="0" max="10" step="1" value="0" oninput="previewChallengeDepth(this.value)" onchange="selectChallengeDepth(this.value)"><button onclick="openChallengeArchive()">规则与残局</button></div>
+      </section>
+      <section class="hall-facilities"><div class="section-heading"><p class="eyebrow">塔内建设</p><div><button onclick="openFormalArchive()">正式档案台</button><button onclick="openReleaseReadinessReport()">平衡报告</button><button onclick="openMemoryArchive()">回想与证明</button></div></div><div id="hallFacilityGrid"></div></section>
+      <section class="hall-rooms"><p class="eyebrow">人物房间</p><div id="hallRoomSummary"></div></section>
+    </div>
+    <section class="foundation-status" aria-label="建塔期记录">
+      <div><p class="eyebrow">建塔期</p><b id="foundationObjective"></b><span id="foundationObjectiveDetail"></span></div>
+      <strong id="foundationProgress">0 / 7</strong>
+    </section>
+    <section class="foundation-status trace-status" aria-label="追溯期记录">
+      <div><p class="eyebrow">追溯期</p><b id="traceObjective"></b><span id="traceObjectiveDetail"></span></div>
+      <strong id="traceProgress">0 / 7</strong>
+    </section>
+    <section class="foundation-status self-proof-status" aria-label="自证期记录">
+      <div><p class="eyebrow">自证期</p><b id="selfProofObjective"></b><span id="selfProofObjectiveDetail"></span></div>
+      <div class="self-proof-actions"><strong id="selfProofProgress">0 / 4</strong><button id="genesisBlueprintButton" onclick="openGenesisBlueprint()" hidden>空白蓝图</button></div>
+    </section>
+    <footer class="outer-footer hall-departure-footer">
+      <button onclick="showScreen('deck');renderDeck()">返回构筑预览</button>
+      <div class="hall-departure-copy"><span>本局游戏入口</span><b>从这里开始一次完整观测</b><small>进入路线，完成战斗与事件，再携带记录返回法师塔。</small></div>
+      <button id="hallStartButton" class="primary-command hall-start-command" onclick="startRogueRun()">开始本次观测</button>
+    </footer>
+  </div>
+</section>
+
+<section id="routeScreen" class="screen outer-screen route-screen">
+  <div class="outer-shell route-shell">
+    <header class="outer-header">
+      <div><p id="routeActLabel" class="eyebrow"></p><h1 id="routeActTitle">选择下一处观测节点</h1></div>
+      <div class="resource-readout">塔币 <b id="routeCurrency">0</b></div>
+    </header>
+    <div id="routeActProgress" class="route-act-progress" aria-label="三幕进度"></div>
+    <section id="routeStoryBanner" class="route-story-banner" aria-live="polite"></section>
+    <div id="routeMap" class="route-map" aria-label="本次观测路线图"></div>
+    <footer class="outer-footer">
+      <span id="routeProgressText"></span>
+      <button onclick="showScreen('menu')">返回主菜单</button>
+    </footer>
+  </div>
+</section>
+
+<section id="room" class="screen room-map">
+  <h1>法师之塔 · 试炼房间</h1>
+  <div class="room-node">
+    <b>卷轴战场</b>
+    <span>普通战斗</span>
+  </div>
+  <section class="opponent-panel" aria-labelledby="opponentTitle">
+    <h2 id="opponentTitle">选择本次对手</h2>
+    <div id="opponentGrid" class="opponent-grid"></div>
+  </section>
+  <div>
+    <button id="roomBattleButton" onclick="startBattle()">进入战斗</button>
+    <button onclick="previewEnemy()">敌人卡组预览</button>
+    <button onclick="showScreen('menu')">返回主菜单</button>
+  </div>
+  <p id="runInfo" class="small" style="margin-top:20px"></p>
+</section>
+
+<section id="restScreen" class="screen outer-screen rest-screen">
+  <div class="outer-shell compact-shell">
+    <header class="outer-header"><div><p class="eyebrow">休整节点</p><h1 id="restTitle">暂稳锚室</h1></div><div class="resource-readout">塔币 <b id="restCurrency">0</b></div></header>
+    <p class="event-copy">短暂稳定的空间只能支撑一项整备。选择完成后，路线会继续向塔心收拢。</p>
+    <div id="restChoices" class="choice-list"></div>
+  </div>
+</section>
+
+<section id="eventScreen" class="screen outer-screen event-screen">
+  <div class="outer-shell compact-shell">
+    <header class="outer-header"><div><p id="eventProgress" class="eyebrow"></p><h1 id="eventTitle"></h1></div><div class="resource-readout">塔币 <b id="eventCurrency">0</b></div></header>
+    <p id="eventCopy" class="event-copy"></p>
+    <div id="eventChoices" class="choice-list"></div>
+  </div>
+</section>
+
+  <section id="shopScreen" class="screen outer-screen shop-screen">
+  <div class="outer-shell">
+    <header class="outer-header"><div><p class="eyebrow">观测路线节点</p><h1>茜斯忒的临时商店</h1></div><div class="resource-readout">塔币 <b id="shopCurrency">0</b></div></header>
+    <h2 class="shop-section-title">卡牌</h2><div id="shopCards" class="shop-grid"></div>
+    <h2 class="shop-section-title">锚印遗珍</h2><div id="shopArtifacts" class="artifact-shop-grid"></div>
+    <div class="shop-service"><div><b>卡页整理</b><span>选择并移除一张当前卡组牌。</span></div><button id="shopServiceButton" onclick="buyOuterShopService()">卡页整理</button></div>
+    <div class="shop-service"><div><b>路线情报</b><span>显示后续路线节点的具体类型与风险。</span></div><button id="shopIntelButton" onclick="buyOuterRouteIntel()">路线情报</button></div>
+    <footer class="outer-footer"><span>商品由本局 seed 固定，离开后不能返回。</span><button class="primary-command" onclick="leaveOuterShop()">离开商店</button></footer>
+  </div>
+</section>
+
+<section id="summaryScreen" class="screen outer-screen summary-screen">
+  <div class="outer-shell compact-shell">
+    <p class="eyebrow">观测记录</p><h1 id="summaryOutcome" class="summary-outcome"></h1>
+    <div class="summary-grid">
+      <div><span>角色</span><b id="summaryRole"></b></div><div><span>战斗</span><b id="summaryBattles"></b></div>
+      <div><span>事件</span><b id="summaryEvents"></b></div><div><span>最终卡组</span><b id="summaryDeck"></b></div>
+    </div>
+    <div id="summaryRoute" class="summary-route"></div>
+    <footer class="outer-footer"><span>确认后将永久写入存在锚点和记忆回想。</span><button class="primary-command" onclick="applyOuterSettlement()">确认观测记录</button></footer>
+  </div>
+</section>
+
+<section id="facilityScreen" class="screen outer-screen facility-screen">
+  <div class="outer-shell facility-shell">
+    <p class="eyebrow">永久成长</p><h1>选择一项塔内建设</h1>
+    <p id="facilityReward" class="settlement-reward"></p>
+    <p id="facilityDescription"></p>
+    <div class="resource-readout">现有存在锚点 <b id="facilityAnchors">0</b></div>
+    <div id="facilityChoices" class="facility-choice-grid"></div>
+    <button id="repairFacilityButton" onclick="skipOuterFacility()">保留锚点并继续</button>
+  </div>
+</section>
+
+<section id="characterRoomsScreen" class="screen outer-screen character-rooms-screen">
+  <div class="outer-shell">
+    <header class="outer-header"><div><p class="eyebrow">回塔调度</p><h1>人物房间</h1></div><div class="resource-readout">剧情 <b id="roomVisitProgress">0 / 2</b></div></header>
+    <div id="returnDialoguePrompt" class="return-dialogue-prompt"></div>
+    <div id="characterRoomGrid" class="character-room-grid"></div>
+    <footer class="outer-footer"><span>每次回塔最多强制一段主线和一段角色内容，其他记录可在大厅回看。</span><button id="returnHallButton" class="primary-command" onclick="finishOuterCycle()" disabled>回到法师大厅</button></footer>
+  </div>
+</section>
+
+<section id="battle" class="screen">
+  <div id="battleHud">
+    <div id="playerHud" class="hudSide"></div>
+    <div class="hudMid">
+      <div style="text-align:center;margin-bottom:4px">
+        <b id="phaseText">玩家操作阶段</b>
+      </div>
+      <div id="intentRow" class="intent-row"></div>
+    </div>
+    <div id="enemyHud" class="hudSide enemy"></div>
+  </div>
+
+  <div id="battleMain">
+    <div id="fieldWrap">
+      <canvas id="battleCanvas" data-battlefield-layer="terrain" aria-hidden="true"></canvas>
+      <canvas id="spineCanvas" data-battlefield-layer="spine" aria-hidden="true"></canvas>
+      <canvas id="overlayCanvas" data-battlefield-layer="overlay" aria-label="连续卷轴战场"></canvas>
+      <div id="fieldHint">滚轮缩放 · 中键/左键空白处拖动画面 · Space 居中</div>
+      <div id="fieldCoordinates" hidden aria-live="polite"></div>
+      <div id="archiveDock" class="archive-dock" hidden></div>
+      <button id="battleResultDock" class="battle-result-dock" type="button" hidden
+        onclick="restoreBattleResult()" aria-label="展开战斗结算"></button>
+    </div>
+    <aside id="battleSide">
+      <div id="enemyProtocolPanel" class="side-section enemy-protocol-panel" hidden></div>
+      <div class="side-section">
+        <b>战场状态</b>
+        <div id="mapStats"></div>
+      </div>
+      <div class="side-section">
+        <b>战斗参数</b>
+        <div class="battle-settings">
+          <div class="setting-row">
+            <label for="frenzySetting">狂热开始</label>
+            <button type="button" title="提前 1 回合" aria-label="狂热开始回合减 1" onclick="adjustBattleSetting('frenzy',-1)">−</button>
+            <input id="frenzySetting" type="number" min="1" max="999" value="50" onchange="setBattleSetting('frenzy',this.value)">
+            <button type="button" title="推迟 1 回合" aria-label="狂热开始回合加 1" onclick="adjustBattleSetting('frenzy',1)">+</button>
+          </div>
+          <div class="setting-row">
+            <label for="settlementSetting">结算上限</label>
+            <button type="button" title="减少 1 回合" aria-label="结算回合上限减 1" onclick="adjustBattleSetting('settlement',-1)">−</button>
+            <input id="settlementSetting" type="number" min="2" max="999" value="90" onchange="setBattleSetting('settlement',this.value)">
+            <button type="button" title="增加 1 回合" aria-label="结算回合上限加 1" onclick="adjustBattleSetting('settlement',1)">+</button>
+          </div>
+          <div id="battleSpeedControls" class="battle-speed-controls" aria-label="战斗速度"></div>
+          <div id="frenzyModeControls" class="battle-speed-controls" aria-label="狂热推进方式"></div>
+        </div>
+      </div>
+      <div class="side-section">
+        <b>当前选择</b>
+        <div id="selectionInfo" class="small">尚未选择卡牌或技能。</div>
+      </div>
+      <div id="log"></div>
+    </aside>
+  </div>
+
+  <div id="handArea">
+    <div id="skillPanel"></div>
+    <div id="hand"></div>
+    <div id="turnPanel"></div>
+  </div>
+  <div id="unitHoverCard" class="unit-hover-card-popover" role="tooltip" hidden></div>
+</section>
+
+<div id="modal" onclick="handleModalBackdropClick(event)">
+  <div id="modalBox" class="modal-box"></div>
+</div>
+
+<nav id="runLoadoutDock" class="run-loadout-dock" aria-label="本次观测配置" hidden></nav>
+<div id="runLoadoutOverlay" class="run-loadout-overlay" role="dialog" aria-modal="true" aria-labelledby="runLoadoutTitle" hidden
+  onclick="GameRunLoadoutView.handleBackdrop(event)">
+  <section class="run-loadout-panel">
+    <header class="run-loadout-panel-header">
+      <div><p class="eyebrow">本次观测</p><h1 id="runLoadoutTitle"></h1></div>
+      <button type="button" aria-label="关闭" title="关闭" onclick="GameRunLoadoutView.close()">×</button>
+    </header>
+    <div id="runLoadoutContent" class="run-loadout-content"></div>
+  </section>
+</div>
+
+<script src="vendor/spine/spine-webgl-4.2.43.min.js"></script>
+<script src="src/content/spirit-visual-profiles.js"></script>
+<script>
+window.GameSpineAssetsReady=new Promise((resolve,reject)=>{
+  const script=document.createElement("script");
+  script.src="dist/spine-assets.js";
+  script.async=true;
+  script.onload=()=>resolve(window.GameSpineAssets);
+  script.onerror=()=>reject(new Error("Spine assets failed to load."));
+  document.head.append(script);
+});
+</script>
+<script src="src/presentation/spine-runtime-adapter.js"></script>
+<script src="src/battlefield/world-space.js"></script>
+<script src="src/battlefield/geometry.js"></script>
+<script src="src/battlefield/region-system.js"></script>
+<script src="src/battlefield/paint-field.js"></script>
+<script src="src/battlefield/collision-system.js"></script>
+<script src="src/battlefield/navigation-system.js"></script>
+<script src="src/battlefield/brush-system.js"></script>
+<script src="src/battlefield/entity-store.js"></script>
+<script src="src/battlefield/well-control-system.js"></script>
+<script src="src/battlefield/well-system.js"></script>
+<script src="src/battlefield/infiltration-system.js"></script>
+<script src="src/battlefield/territory-ai.js"></script>
+<script src="src/battlefield/battlefield-state.js"></script>
+<script src="src/battlefield/battlefield-adapter.js"></script>
+<script src="src/content/brush-profiles.js"></script>
+<script src="src/content/spatial-effect-profiles.js"></script>
+<script src="src/presentation/camera-2d.js"></script>
+<script src="src/presentation/battlefield-stage.js"></script>
+<script src="src/presentation/terrain-renderer.js"></script>
+<script src="src/presentation/spine-stage.js"></script>
+<script src="src/presentation/overlay-renderer.js"></script>
+<script src="src/presentation/action-sequencer.js"></script>
+<script src="src/presentation/brush-motion.js"></script>
+<script src="src/engine/effect-registry.js"></script>
+<script src="src/engine/archive-system.js"></script>
+<script src="src/engine/archive-target-snapshot.js"></script>
+<script src="src/engine/archive-cast-system.js"></script>
+<script src="src/engine/hand-system.js"></script>
+<script src="src/engine/discard-selection-system.js"></script>
+<script src="src/engine/modifier-system.js"></script>
+<script src="src/engine/status-system.js"></script>
+<script src="src/engine/drone-link-system.js"></script>
+<script src="src/engine/target-resolver.js"></script>
+<script src="src/engine/opponent-selection.js"></script>
+<script src="src/engine/disorder-storm-system.js"></script>
+<script src="src/engine/map-rules.js"></script>
+<script src="src/engine/relic-mechanism-system.js"></script>
+<script src="src/engine/map-item-system.js"></script>
+<script src="src/engine/spirit-action-strategies.js"></script>
+<script src="src/engine/spirit-action-policy.js"></script>
+<script src="src/engine/run-route-system.js"></script>
+<script src="src/engine/presentation-settings-system.js"></script>
+<script src="src/engine/intent-preview-system.js"></script>
+<script src="src/engine/narrative-playback-system.js"></script>
+<script src="src/engine/release-readiness-system.js"></script>
+<script src="src/engine/formal-archive-system.js"></script>
+<script src="src/content/outer-loop-content.js"></script>
+<script src="src/content/tower-foundation-content.js"></script>
+<script src="src/content/trace-content.js"></script>
+<script src="src/content/self-proof-content.js"></script>
+<script src="src/content/narrative-knowledge-content.js"></script>
+<script src="src/engine/narrative-knowledge-system.js"></script>
+<script src="src/engine/tower-foundation-system.js"></script>
+<script src="src/engine/trace-evidence-system.js"></script>
+<script src="src/engine/trace-boss-system.js"></script>
+<script src="src/engine/self-proof-system.js"></script>
+<script src="src/engine/elit-boss-system.js"></script>
+<script src="src/engine/chapter-boss-system.js"></script>
+<script src="src/engine/observation-challenge-system.js"></script>
+<script src="src/engine/enemy-enhancement-system.js"></script>
+<script src="src/engine/outer-progression-system.js"></script>
+<script src="src/engine/outer-loop.js"></script>
+<script src="src/engine/save-system.js"></script>
+<script src="src/content/character-20735.js"></script>
+<script src="src/content/effects-20735.js"></script>
+<script src="src/content/character-alisa.js"></script>
+<script src="src/content/effects-alisa.js"></script>
+<script src="src/ui/archive-view.js"></script>
+<script src="src/ui/discard-selection-view.js"></script>
+<script src="src/ui/map-item-view.js"></script>
+<script src="src/app/core.js"></script>
+<script src="src/content/card-catalog.js"></script>
+<script src="src/ui/deck-room-view.js"></script>
+<script src="src/ui/outer-loop-view.js"></script>
+<script src="src/ui/run-loadout-view.js"></script>
+<script src="src/engine/battle-setup.js"></script>
+<script src="src/engine/entity-system.js"></script>
+<script src="src/engine/map-item-runtime.js"></script>
+<script src="src/engine/turn-engine.js"></script>
+<script src="src/engine/player-actions.js"></script>
+<script src="src/content/base-effects.js"></script>
+<script src="src/engine/card-ai.js"></script>
+<script src="src/ai/strategy-registry.js"></script>
+<script src="src/ai/strategy-sina.js"></script>
+<script src="src/ai/strategy-fine.js"></script>
+<script src="src/ai/strategy-20735.js"></script>
+<script src="src/ai/strategy-alisa.js"></script>
+<script src="src/ai/strategy-planner.js"></script>
+<script src="src/ai/frenzy-planner.js"></script>
+<script src="src/engine/opponent-ai.js"></script>
+<script src="src/engine/unit-engine.js"></script>
+<script src="src/engine/victory-system.js"></script>
+<script src="src/ui/canvas-view.js"></script>
+<script src="src/ui/battle-view.js"></script>
+</body>
+</html>

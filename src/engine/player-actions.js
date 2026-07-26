@@ -5,7 +5,8 @@
 ========================================================= */
 
 function selectCard(id){
-  if(B.busy||B.current!==1||(B.player.sacrifices>0&&!B.player.bonusPlayAfterSacrifice))return;
+  if(B.busy||B.current!==1||B.selected?.kind?.startsWith("mapItem")||
+    (B.player.sacrifices>0&&!B.player.bonusPlayAfterSacrifice))return;
   const inst=B.player.hand.find(x=>x.id===id);
   if(!inst||inst.archive)return;
   const d=getDef(inst);
@@ -14,7 +15,13 @@ function selectCard(id){
     addLog("墨水不足。","s");return;
   }
 
+  if(d.target==="reaction"){
+    addLog("替罪木偶戏会在己方人偶受到致命伤害时自动响应。","s");
+    return;
+  }
+
   B.selected={kind:"card",inst,def:d};
+  vibrateFeedback(12);
   B.targetStep=0;B.targetData=null;
 
   if(d.target==="discardArchive"){
@@ -69,7 +76,6 @@ function commitArchiveSelection(target){
   B.selected=null;
   s.bonusPlayAfterSacrifice=false;
   addLog(`玩家归档「${def.name}」，目标已锁定。`,"p");
-  updateUI();
   submitAction();
   return true;
 }
@@ -89,6 +95,7 @@ function targetInstruction(d){
     groundOwn:"点击一个地面己方书灵。",
     flying:"点击一个飞行己方书灵。",
     enemy:"点击一个敌方书灵。",
+    constructSwap:"先点击一个己方人偶或道具，再点击一个敌方书灵。",
     cell:"点击一个连续区域的中心点。",
     discardArchive:"从弃牌堆选择归档牌。",
     overloadChoice:"选择过载代价。"
@@ -120,15 +127,32 @@ function playSelectedCard(target){
     updateUI();
     return true;
   }
+  if(def.target==="constructSwap"&&!target.first){
+    const first=target.id?target:unitAt(target);
+    B.selected={kind:"alisaSwap",inst,def,first};
+    document.getElementById("selectionInfo").innerHTML="<b>移花接木</b><br>请选择要与其交换位置的敌方书灵。";
+    updateUI();
+    return true;
+  }
   commitPlayerCard(inst,def,target);
   return true;
 }
 
-function commitPlayerCard(inst,def,target){
+function commitPlayerCard(inst,def,target,{discardInstances=null}={}){
   const s=B.player;
+  const discardRule=discardRuleForCard(def,target);
+  if(discardRule&&!discardInstances){
+    openCardDiscardPicker(inst,def,target,discardRule);
+    return true;
+  }
+  if(discardRule&&!GameDiscardSelectionSystem.validate(s,inst,discardRule,discardInstances))return false;
   if(!payInk(s,def.cost))return false;
   removeHandCard(s,inst);
   s.discard.push(inst);
+  if(discardRule){
+    const discarded=GameDiscardSelectionSystem.commit(s,inst,discardRule,discardInstances);
+    discarded.forEach(instance=>addLog(`玩家因${discardRule.reason}弃置「${instance.name}」。`,"s"));
+  }
   drawTo(s,5);
   markCardPlayed(s,def);
   try{
@@ -141,7 +165,6 @@ function commitPlayerCard(inst,def,target){
   }finally{
     B.selected=null;
     s.bonusPlayAfterSacrifice=false;
-    updateUI();
     submitAction();
   }
   return true;
@@ -151,13 +174,14 @@ function validateTarget(d,owner,target){
   if(d.target==="none")return true;
   if(!target)return false;
 
+  if(d.target==="reaction")return false;
   if(d.target==="overloadChoice")return typeof target.payOverload==="boolean";
   if(d.target==="discardArchive")return Array.isArray(target.instances)&&target.instances.length>=1&&target.instances.length<=3&&
     new Set(target.instances.map(instance=>instance.name)).size===target.instances.length&&
     target.instances.every(instance=>side(owner).discard.includes(instance));
 
   if(d.target==="summon"){
-    if(target.r===undefined||!legalSummonCell(owner,target))return false;
+    if(target.r===undefined||!legalSummonCell(owner,target,d.name))return false;
     return d.name!=="真理之墙"||GameSpatialEffectProfiles.validPlacement(d.name,target);
   }
   if(d.target==="cell"){
@@ -169,6 +193,14 @@ function validateTarget(d,owner,target){
       (d.effectId!=="20735.defense-matrix"||canPlaceFortification(owner,target));
   }
 
+  if(d.target==="constructSwap"&&target.first&&target.second){
+    const {first,second}=target;
+    return !first.dead&&!second.dead&&first.owner===owner&&second.owner!==owner&&
+      first.height===1&&second.height===1&&!first.footprint?.length&&!second.footprint?.length&&
+      (hasTag(first,"人偶")||hasTag(first,"道具"))&&!continuousSpellBlockedUnit(first)&&
+      !continuousSpellBlockedUnit(second)&&!invokeUnitEffect(first,"forcedMoveImmune")&&
+      !invokeUnitEffect(second,"forcedMoveImmune");
+  }
   const u=target.id?target:unitAt(target);
   if(!u||u.dead)return false;
   if(d.type.includes("效果")&&continuousRegionTouchesUnit("spellBlock",u,null))return false;
@@ -178,8 +210,23 @@ function validateTarget(d,owner,target){
   if(d.target==="own")return u.owner===owner;
   if(d.target==="groundOwn")return u.owner===owner&&u.height===1;
   if(d.target==="flying")return u.owner===owner&&u.height===2;
-  if(d.target==="enemy")return u.owner!==owner;
+  if(d.target==="enemy")return u.owner!==owner&&
+    (d.name!=="谢幕断头台"||u.hp<=2&&!invokeUnitEffect(u,"instantKillImmune"));
+  if(d.target==="constructSwap")return u.owner===owner&&u.height===1&&!u.footprint?.length&&
+    (hasTag(u,"人偶")||hasTag(u,"道具"))&&!invokeUnitEffect(u,"forcedMoveImmune");
   return false;
+}
+
+function finishAlisaSwap(target){
+  const selected=B.selected;
+  if(selected?.kind!=="alisaSwap")return false;
+  const second=target?.id?target:unitAt(target);
+  const pair={first:selected.first,second};
+  if(!validateTarget(selected.def,1,pair)){
+    addLog("第二个目标必须是可被强制移动的敌方地面书灵。","s");
+    return false;
+  }
+  return commitPlayerCard(selected.inst,selected.def,pair);
 }
 
 function removeHandCard(s,inst){
@@ -189,19 +236,23 @@ function removeHandCard(s,inst){
 
 function sacrificeCard(id){
   const s=B.player;
-  if(B.busy||B.current!==1||s.sacrifices>=2)return;
+  if(B.busy||B.current!==1||B.selected?.kind?.startsWith("mapItem")||
+    s.sacrifices>=2&&!(s.freeSacrifices>0))return;
   const inst=s.hand.find(x=>x.id===id);
   if(!inst||inst.protected||inst.archive){
     addLog("这张牌受到保护，不能牺牲。","s");return;
   }
   removeHandCard(s,inst);
   s.discard.push(inst);
-  s.sacrifices++;
-  gainInk(s,1,"牺牲");
+  const free=s.freeSacrifices>0;
+  if(free)s.freeSacrifices--;
+  else s.sacrifices++;
+  gainInk(s,1,free?"回收机额外牺牲":"牺牲");
   const def=getDef(inst);
   if(def?.effectId)GameEffectRegistry.invoke(def.effectId,"sacrificed",{instance:inst,side:s,api:GAME_API});
   drawTo(s,5);
-  addLog(`玩家牺牲「${inst.name}」。`,"p");
+  addLog(`玩家${free?"额外":""}牺牲「${inst.name}」。`,"p");
+  vibrateFeedback([10,20,10]);
 
   if(s.sacrifices>=2&&!s.bonusPlayAfterSacrifice)submitAction();
   else updateUI();
@@ -212,6 +263,47 @@ function openDiscardArchivePicker(inst,def,mode="play"){
   B.player.discard.forEach(instance=>{if(!seen.has(instance.name)){seen.add(instance.name);unique.push(instance)}});
   modalAction={kind:mode==="archive"?"archiveDiscardArchive":"discardArchive",inst,def,choices:unique,selected:[]};
   openModal(GameArchiveView.discardPicker(unique,getDef,formatInk,{archiving:mode==="archive"}));
+}
+
+function openCardDiscardPicker(inst,def,target,rule){
+  const choices=GameDiscardSelectionSystem.candidates(B.player,inst,rule);
+  modalAction={kind:"cardDiscard",inst,def,target,rule,choices,selected:[]};
+  openModal(GameDiscardSelectionView.picker(def,choices,rule,getDef,formatInk));
+}
+
+function toggleCardDiscardPick(id,checked){
+  if(modalAction?.kind!=="cardDiscard")return;
+  const instance=modalAction.choices.find(choice=>choice.id===id);
+  if(!instance)return;
+  if(checked&&!modalAction.selected.includes(instance)){
+    if(modalAction.rule.count===1){
+      modalAction.selected=[];
+      document.querySelectorAll(".archive-choice input").forEach(input=>{input.checked=Number(input.value)===id});
+    }
+    if(modalAction.selected.length<modalAction.rule.count)modalAction.selected.push(instance);
+  }
+  if(!checked)modalAction.selected=modalAction.selected.filter(choice=>choice!==instance);
+  document.querySelectorAll(".archive-choice input").forEach(input=>{
+    input.disabled=!input.checked&&modalAction.selected.length>=modalAction.rule.count;
+  });
+  const complete=modalAction.selected.length===modalAction.rule.count;
+  document.getElementById("cardDiscardPickStatus").textContent=
+    `已选择 ${modalAction.selected.length}/${modalAction.rule.count}`;
+  document.getElementById("confirmCardDiscardButton").disabled=!complete;
+}
+
+function confirmCardDiscardPick(){
+  if(modalAction?.kind!=="cardDiscard")return false;
+  const {inst,def,target,rule,selected}=modalAction;
+  if(!GameDiscardSelectionSystem.validate(B.player,inst,rule,selected))return false;
+  closeModal();
+  return commitPlayerCard(inst,def,target,{discardInstances:selected});
+}
+
+function cancelCardDiscardPick(){
+  if(modalAction?.kind!=="cardDiscard")return false;
+  cancelSpecialCard();
+  return true;
 }
 
 function toggleArchivePick(id,checked){
@@ -244,13 +336,17 @@ function confirmOverload(payOverload){
 }
 
 function cancelSpecialCard(){
+  if(modalAction?.kind==="mapItemCopy")return false;
   closeModal();
   modalAction=null;
-  if(B){B.selected=null;updateUI()}
+  if(B){
+    B.selected=null;B.targetStep=0;B.targetData=null;B._targetPreview=null;
+    updateUI();
+  }
 }
 
 function endTurn(){
-  if(B.busy||B.current!==1)return;
+  if(B.busy||B.current!==1||B.selected?.kind?.startsWith("mapItem"))return;
   addLog("玩家结束操作阶段。","p");
   submitAction();
 }
@@ -299,6 +395,18 @@ const ROLE_SKILLS={
       return !!def&&GameArchiveSystem.archiveHand(side,instance,
         GameArchiveCastSystem.waitTurns(def,snapshot),snapshot);
     }
+  },
+  stringPlay:{
+    execute(target,s){
+      const cell=target?.r!==undefined?target:GameBattlefieldAdapter.worldToCell(target,B.cells);
+      if(!cell||cell.owner!==s.owner||!GAME_API.canSummonToken(cell)||continuousRegionAt("spellBlock",cell))return false;
+      return !!GAME_API.summonStringPuppet(s.owner,cell);
+    },
+    aiTarget(s){
+      const enemies=B.units.filter(unit=>!unit.dead&&unit.owner!==s.owner);
+      return B.cells.filter(cell=>cell.owner===s.owner&&GAME_API.canSummonToken(cell))
+        .sort((a,b)=>nearestDistance(a,enemies)-nearestDistance(b,enemies)||a.r-b.r||a.c-b.c)[0]||null;
+    }
   }
 };
 
@@ -326,7 +434,7 @@ function canUseCloseReadingAt(target,side=B.player){
 }
 
 function useSkill(){
-  if(B.busy||B.current!==1||B.player.sacrifices>0)return;
+  if(B.busy||B.current!==1||B.player.sacrifices>0||B.selected?.kind?.startsWith("mapItem"))return;
   if(B.player.skillCd>0)return;
   const skill=roleDef(B.player.role)?.skill;
   if(!skill||!ROLE_SKILLS[skill.id])return;

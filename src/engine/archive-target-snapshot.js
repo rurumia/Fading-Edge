@@ -17,6 +17,7 @@
       const unit = target && target.id ? target : null;
       return {kind: "unit", unitId: unit && unit.id};
     }
+    if(def.target==="constructSwap")return {kind:"unitPair",unitIds:[target.first.id,target.second.id]};
     if (def.target === "overloadChoice") {
       return {kind: "choice", payload: {payOverload: !!target.payOverload}};
     }
@@ -36,6 +37,10 @@
     }
     if (snapshot.kind === "point") return {x:snapshot.x,y:snapshot.y};
     if (snapshot.kind === "unit") return context.units().find(unit => unit.id === snapshot.unitId) || null;
+    if(snapshot.kind==="unitPair"){
+      const units=snapshot.unitIds.map(id=>context.units().find(unit=>unit.id===id));
+      return units.every(Boolean)?{first:units[0],second:units[1]}:null;
+    }
     if (snapshot.kind === "choice") return {...snapshot.payload};
     if (snapshot.kind === "instances") {
       const byId = new Map(context.side.discard.map(instance => [instance.id, instance]));
@@ -56,6 +61,7 @@
       const unit = context.units().find(candidate => candidate.id === snapshot.unitId);
       return unit ? unit.name : "目标已失效";
     }
+    if(snapshot.kind==="unitPair")return "已锁定两个书灵";
     if (snapshot.kind === "choice") return snapshot.payload.payOverload ? "支付过载：等待+3回合" : "接受过载惩罚";
     if (snapshot.kind === "instances") return `弃牌目标 ${snapshot.instanceIds.length} 张`;
     return "已保存目标";

@@ -127,7 +127,7 @@
     }
     global.requestAnimationFrame(frame);
 
-    status.textContent = "3 个书灵已加载";
+    status.textContent = `${players.length} 个书灵已加载`;
     status.className = "preview-status ready";
     document.body.dataset.previewReady = "true";
     global.GameSpinePreview = Object.freeze({

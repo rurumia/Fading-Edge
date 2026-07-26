@@ -378,13 +378,14 @@ function paintContinuousArea(target,owner,targetArea,context={}){
   const envelopeRadius=context.radiusU||Math.sqrt(targetArea/Math.PI)*1.16;
   const strokeCount=Math.max(1,Math.ceil(targetArea/7));
   const angle=(context.angle??((context.seed||0)*2.399963229728653))%(Math.PI*2);
-  const width=Math.max(.55,Math.min(envelopeRadius*1.1,targetArea/(strokeCount*Math.max(1,envelopeRadius*1.55))));
+  const areaCompensation=Math.max(.25,Math.min(4,Number(context.areaCompensation)||1));
+  const width=Math.max(.55,Math.min(envelopeRadius*1.1,targetArea*areaCompensation/(strokeCount*Math.max(1,envelopeRadius*1.55))));
   const tangent={x:Math.cos(angle),y:Math.sin(angle)};
   const normal={x:-tangent.y,y:tangent.x};
   const span=Math.max(.25,envelopeRadius-width*.55);
   const profile=GameContinuousBrushes.define({
     id:`effect-${context.style||"round"}`,shape:context.style||"round",widthU:width,
-    lengthRatio:1.08,widthRatio:.92,rotationMode:"normal",pressure:true,pressureMin:.35,spacingU:1/16
+    lengthRatio:1.08,widthRatio:.92,rotationMode:"normal",pressure:context.pressure!==false,pressureMin:.35,spacingU:1/16
   });
   const total={changedSamples:0,ownAreaAdded:0,enemyAreaRemoved:0};
   for(let index=0;index<strokeCount;index++){
@@ -460,13 +461,21 @@ function hasTag(entity,tag){
   return tags.includes(tag);
 }
 function invokeUnitEffect(unit,hook,extra={}){
-  if(!unit||unit.dead||!unit.effectId)return undefined;
+  if(!unit||unit.dead||unit.suppressEffects||!unit.effectId)return undefined;
   return GameEffectRegistry.invoke(unit.effectId,hook,{unit,side:side(unit.owner),api:GAME_API,...extra});
 }
 function invokeAllUnitEffects(owner,hook,extra={}){
   const event=extra.event||{};
   B.units.filter(unit=>!unit.dead&&unit.owner===owner).sort((a,b)=>a.birth-b.birth)
     .forEach(unit=>invokeUnitEffect(unit,hook,{...extra,event}));
+  return event;
+}
+
+function notifyAlisaControl(owner,enemy,kind,source){
+  if(!enemy)return null;
+  const s=side(owner),event={kind,source,ticketClaims:new Set()};
+  s.alisaControlEvents=(s.alisaControlEvents||0)+1;
+  invokeAllUnitEffects(owner,"enemyControlled",{enemy,event});
   return event;
 }
 
@@ -478,7 +487,7 @@ function unitBaseStats(unit){
 }
 
 function unitPassiveBonuses(unit){
-  return GameEffectRegistry.invoke(unit.effectId,"statModifiers",{unit,side:side(unit.owner),api:GAME_API})||{};
+  return invokeUnitEffect(unit,"statModifiers")||{};
 }
 
 function attackFor(unit){
@@ -546,9 +555,86 @@ const GAME_API={
     gainInk(s,points*2*multiplier,reason);
   },
   payInk(owner,points){return payInk(side(owner),points*2)},
+  applyStatus(unit,id,context={}){return GameStatusSystem.apply(unit,id,{api:GAME_API,...context})},
+  effect(unit,hook,extra={}){return invokeUnitEffect(unit,hook,extra)},
   paint(cell,owner,context={}){paintCell(cell,owner,context)},
   log(...args){return addLog(...args)},
+  damage(target,amount,source=null,options={}){return dealEffectDamage(target,amount,source,options)},
   dealEffectDamage(target,amount,source=null){return dealEffectDamage(target,amount,source)},
+  destroy(unit){return removeUnit(unit,true)},
+  remove(unit,death=false,options={}){return removeUnit(unit,death,options)},
+  swap(first,second,options={}){return swapGroundUnits(first,second,options)},
+  moveToward(unit,target,steps,options={}){return forceMoveToward(unit,target,steps,options)},
+  pushAway(unit,origin,steps,options={}){
+    const before=unit.cell,path=pushAway(unit,origin,steps,options);
+    return unit.cell===before?0:path.length;
+  },
+  randomMove(unit,options={}){
+    const cells=shuffle(neighbors(unit.cell).filter(cell=>canEnterCell(unit,cell)),B.rng);
+    if(!cells[0])return false;
+    const origin=unit.cell,moved=moveUnit(unit,cells[0],{paint:false,triggerStudy:false});
+    if(moved&&options.forcedOwner)notifyAlisaControl(options.forcedOwner,unit,"forced",origin);
+    return moved;
+  },
+  canForceCombat(attacker,target){return canAttackTargetAt(attacker,attacker?.cell,target,{allowFriendly:true})},
+  forceCombat(attacker,target){
+    if(!canAttackTargetAt(attacker,attacker?.cell,target,{allowFriendly:true}))return false;
+    if(typeof playUnitAnimation==="function")playUnitAnimation(attacker,"attack",360/B.speed);
+    combat(attacker,target);
+    return true;
+  },
+  notifyControl(owner,enemy,kind,source){return notifyAlisaControl(owner,enemy,kind,source)},
+  consumeReaction(s,instance){
+    const def=getDef(instance);
+    if(!def||!s.hand.includes(instance)||s.ink<def.cost)return false;
+    payInk(s,def.cost);removeHandCard(s,instance);s.discard.push(instance);drawTo(s,5);
+    return true;
+  },
+  canSummonToken(cell){return !!cell&&!cell.ground&&!cell.well&&!cell.mapItem&&!continuousRegionAt("spellBlock",cell)},
+  summonStringPuppet(owner,cell){
+    return summonUnit(owner,"提线假人",cell,{attack:0,hp:1,move:0,paint:0,ai:"avoid"},
+      {resource:false,tags:["陷阱","人偶"],effectId:"alisa.string-puppet",hidden:true,allowAnyHalf:true});
+  },
+  summonCopy(source,cell){
+    const copy=summonUnit(source.owner,source.cardName,cell,unitBaseStats(source),{
+      resource:source.resource,tags:source.tags,effectId:source.effectId,copyOf:source.id
+    });
+    if(copy)copy.duration=source.duration;
+    return copy;
+  },
+  summonCard(owner,name,cell){
+    const def=CARD_MAP.get(name);
+    return def?summonUnit(owner,name,cell,def.stats,{tags:def.tags,effectId:def.effectId,allowAnyHalf:true}):null;
+  },
+  cellsInRadius(target,radius){
+    const center=target?.r!==undefined?target:GameBattlefieldAdapter.worldToCell(GameSpatialEffectProfiles.centerOf(target),B.cells);
+    return center?cellsRadius(center,radius):[];
+  },
+  fillNeutralCircle(owner,target,radius){
+    const shape=GameContinuousGeometry.circle(GameSpatialEffectProfiles.centerOf(target),radius);
+    const mask=B.spatial.paint.captureMask(shape,{neutral:true,threshold:.05});
+    if(mask)B.spatial.paint.apply({shape:mask,owner:ownerSign(owner),kind:"effect",source:"card",strength:1});
+    const center=target?.r!==undefined?target:GameBattlefieldAdapter.worldToCell(GameSpatialEffectProfiles.centerOf(target),B.cells);
+    if(center)cellsRadius(center,radius).filter(cell=>cell.owner===0)
+      .forEach(cell=>paintCell(cell,owner,{source:"card",skipContinuous:true}));
+    B.dirty=true;
+  },
+  assimilateNeutralEdges(owner,count){
+    const enemy=enemyOf(owner);
+    const candidates=B.cells.filter(cell=>cell.owner===0&&neighbors(cell).some(next=>next.owner===enemy));
+    shuffle(candidates,B.rng).slice(0,count).forEach(cell=>paintCell(cell,owner,{source:"unit"}));
+  },
+  paintClearLine(first,second,owner){
+    const aligned=first.cell.r===second.cell.r||first.cell.c===second.cell.c;
+    if(!aligned)return false;
+    const between=B.cells.filter(cell=>first.cell.r===second.cell.r?cell.r===first.cell.r&&
+      cell.c>=Math.min(first.cell.c,second.cell.c)&&cell.c<=Math.max(first.cell.c,second.cell.c):
+      cell.c===first.cell.c&&cell.r>=Math.min(first.cell.r,second.cell.r)&&cell.r<=Math.max(first.cell.r,second.cell.r));
+    const blocked=between.some(cell=>cell.ground&&cell.ground!==first&&cell.ground!==second);
+    if(blocked)return false;
+    between.forEach(cell=>paintCell(cell,owner,{source:"unit"}));
+    return true;
+  },
   showDroneLink(from,to){
     return GameDroneLinkSystem.trigger(B,from,to,()=>drawBattle());
   },
@@ -568,19 +654,11 @@ const GAME_API={
     if(changed){neutralizeContinuous(cell,context);B.dirty=true}
     return changed;
   },
-  discardOther(s,excluded,reason){
-    const candidate=[...s.hand].filter(instance=>instance!==excluded&&!instance.archive&&!instance.protected)
-      .sort((a,b)=>b.priority-a.priority||b.order-a.order)[0];
-    if(!candidate)return false;
-    removeHandCard(s,candidate);s.discard.push(candidate);drawTo(s,5);
-    addLog(`${ownerName(s.owner)}因${reason}弃置「${candidate.name}」。`,"s");
-    return true;
-  },
   pushToHalfEdge(unit){
     const targetColumn=unit.owner===1?0:60;
     let best=null,bestEdgeDistance=Infinity,bestTravelDistance=Infinity;
     for(const cell of B.cells){
-      const free=unit.height===1?!cell.ground&&!cell.well:!cell.air;
+      const free=unit.height===1?!cell.ground&&!cell.well&&!cell.mapItem:!cell.air;
       if(!free||!(unit.owner===1?cell.c<30:cell.c>=30))continue;
       const edgeDistance=Math.abs(cell.c-targetColumn),travelDistance=hexDistance(cell,unit.cell);
       if(edgeDistance>bestEdgeDistance||(edgeDistance===bestEdgeDistance&&travelDistance>=bestTravelDistance))continue;
@@ -632,26 +710,36 @@ function payInk(s,half){
 }
 
 function summonUnit(owner,name,cell,stats=null,opt={}){
-  if(!cell||cell.ground||cell.well||!opt.initial&&!legalSummonCell(owner,cell))return null;
+  const legalCell=opt.allowAnyHalf
+    ? cell&&!continuousRegionAt("spellBlock",cell)
+    : legalSummonCell(owner,cell,name);
+  if(!cell||cell.ground||cell.well||cell.mapItem||!opt.initial&&!legalCell)return null;
   const def=CARD_MAP.get(name);
   const resource=opt.resource??def?.type.includes("资源")??false;
 
   stats=stats||{attack:0,hp:3,move:0,paint:0,ai:"avoid"};
+  const actionLogic=GameSpiritActionStrategies.normalize(opt.sourceInstance?.actionLogic||stats.ai,stats.ai);
   const u={
     id:uid++,owner,name,cardName:name,birth:++B.birth,cell,height:1,
     attack:stats.attack,maxHp:stats.hp,hp:stats.hp,
-    move:stats.move,paint:stats.paint,ai:stats.ai,
+    move:stats.move,paint:stats.paint,ai:actionLogic,actionLogic,
     baseStats:Object.freeze({attack:stats.attack,hp:stats.hp,move:stats.move,paint:stats.paint}),
     shield:0,flying:0,duration:resource?(def?.duration??durationFor(name)):0,
     resource,dead:false,rooted:false,halfDamage:false,
     bonusMove:0,bonusAttack:0,effectMove:0,effectAttack:0,effectPaint:0,permanentMove:0,
     effectId:opt.effectId||def?.effectId||null,tags:[...(opt.tags||def?.tags||[])],
-    eternal:false,lastLanded:false,
+    hidden:opt.hidden??def?.hidden??false,revealed:false,
+    eternal:false,lastLanded:false,copyOf:opt.copyOf||null,
     skipMoveOnce:false,silencedOnce:false,extraActions:0,
     lastMoveDirection:owner===1?0:3
   };
   B.units.push(u);
   cell.ground=u;
+  if(def?.wide){
+    u.footprint=widePlacementCells(owner,cell,u);
+    u.body={kind:"rect",width:def.wide,height:.8,radius:def.wide/2};
+    u.footprint.forEach(part=>part.ground=u);
+  }
   if(!opt.initial)addLog(`${ownerName(owner)}召唤了「${name}」。`,owner===1?"p":"e");
 
   if(name==="禁咒守卫")u.shield++;
@@ -674,22 +762,25 @@ function durationFor(name){
   return map[name]||3;
 }
 
-function removeUnit(u,death=true){
+function removeUnit(u,death=true,options={}){
   if(u.dead)return;
   if(death&&typeof playUnitAnimation==="function"){
     u._retainSpineUntil=performance.now()+620/B.speed;
     playUnitAnimation(u,"death",620/B.speed);
   }
   if(u.name==="真理之墙")removeWallAura(u);
-  u.dead=true;
   if(u.height===1&&u.cell.ground===u)u.cell.ground=null;
   if(u.height===2&&u.cell.air===u)u.cell.air=null;
   (u.footprint||[]).forEach(cell=>{if(cell.ground===u)cell.ground=null});
+  if(!options.suppressLeaving&&!u.suppressDeathEffects&&u.effectId)GameEffectRegistry.invoke(u.effectId,"leaving",{
+    unit:u,side:side(u.owner),death,api:GAME_API
+  });
+  u.dead=true;
 
   if(death&&u.name==="奥术记录仪"){
     crystallizeInkInCircle(u,FINE_CONTINUOUS_RADIUS.recorder,{allOwners:true,source:"death"});
   }
-  if(death)invokeAllUnitEffects(u.owner,"unitDestroyed",{destroyed:u,event:{}});
+  if(death&&!u.suppressDeathEffects)invokeAllUnitEffects(u.owner,"unitDestroyed",{destroyed:u,event:{}});
   addLog(`「${u.name}」${death?"被摧毁":"退场"}。`,"s");
 }
 
@@ -697,11 +788,31 @@ function unitAt(cell,preferGround=true){
   return preferGround?(cell.ground||cell.air):(cell.air||cell.ground);
 }
 
-function legalSummonCell(owner,cell){
-  if(!cell||cell.ground||cell.well)return false;
+function discardRuleForCard(def,target){
+  const targetEntity=target?.id?target:target?.r!==undefined?unitAt(target):null;
+  return GameDiscardSelectionSystem.ruleFor(def,{target,targetEntity});
+}
+
+function widePlacementCells(owner,cell,unit=null){
+  const parts=[cell];
+  let left=cell,right=cell;
+  for(let step=0;step<2;step++){
+    left=neighborInDirection(left,3);right=neighborInDirection(right,0);
+    if(!left||!right)return null;
+    parts.unshift(left);parts.push(right);
+  }
+  return parts.every(part=>!part.well&&!part.mapItem&&(!part.ground||part.ground===unit)&&
+    (owner===1?GameBattlefieldAdapter.cellToWorld(part).x<GameWorldSpace.width/2:
+      GameBattlefieldAdapter.cellToWorld(part).x>=GameWorldSpace.width/2))?parts:null;
+}
+
+function legalSummonCell(owner,cell,name=null){
+  if(!cell||cell.ground||cell.well||cell.mapItem)return false;
   if(continuousRegionAt("spellBlock",cell))return false;
   const center=GameBattlefieldAdapter.cellToWorld(cell);
-  return owner===1?center.x<GameWorldSpace.width/2:center.x>=GameWorldSpace.width/2;
+  const inHalf=owner===1?center.x<GameWorldSpace.width/2:center.x>=GameWorldSpace.width/2;
+  const def=name&&CARD_MAP.get(name);
+  return inHalf&&(!def?.wide||!!widePlacementCells(owner,cell));
 }
 
 function continuousFriendlyBoundary(owner,target){
@@ -717,9 +828,9 @@ function continuousFriendlyBoundary(owner,target){
 }
 
 function fortificationPair(owner,cell){
-  if(!cell||!continuousFriendlyBoundary(owner,cell)||cell.ground||cell.well)return null;
+  if(!cell||!continuousFriendlyBoundary(owner,cell)||cell.ground||cell.well||cell.mapItem)return null;
   const center=GameBattlefieldAdapter.cellToWorld(cell);
-  const second=B.cells.filter(next=>next!==cell&&!next.ground&&!next.well&&continuousFriendlyBoundary(owner,next))
+  const second=B.cells.filter(next=>next!==cell&&!next.ground&&!next.well&&!next.mapItem&&continuousFriendlyBoundary(owner,next))
     .map(next=>({next,distance:GameWorldSpace.distance(center,GameBattlefieldAdapter.cellToWorld(next))}))
     .filter(entry=>entry.distance>=.65&&entry.distance<=1.35)
     .sort((a,b)=>a.distance-b.distance||a.next.r-b.next.r||a.next.c-b.next.c)[0]?.next;

@@ -1,7 +1,7 @@
 (function createContinuousWellSystem(global) {
   "use strict";
 
-  const CAPTURE_RATIO = 0.66;
+  const CAPTURE_RATIO = GameWellControlSystem.defaults.captureRatio;
 
   function create(options) {
     const field = options.paintField;
@@ -28,34 +28,24 @@
           heightLayer: "ground",
           visualProfileId: "battlefield.ink-well"
         });
-        wells.push({id: `well-${index + 1}`, entityId: entity.id, position, owner: 0, pendingOwner: 0, innerRadiusU: 0.6, outerRadiusU: 1.6});
+        wells.push({
+          id: `well-${index + 1}`, entityId: entity.id, position, owner: 0, pendingOwner: 0,
+          innerRadiusU: GameWellControlSystem.defaults.innerRadiusU,
+          outerRadiusU: GameWellControlSystem.defaults.outerRadiusU
+        });
       });
       return list();
     }
 
     function ringControl(well) {
-      let player = 0;
-      let enemy = 0;
-      let samples = 0;
-      for (let radial = 0; radial < 4; radial++) {
-        for (let index = 0; index < 72; index++) {
-          const radius = well.innerRadiusU + (well.outerRadiusU - well.innerRadiusU) * (radial + 0.5) / 4;
-          const angle = index * Math.PI * 2 / 72;
-          const value = field.sample({x: well.position.x + Math.cos(angle) * radius, y: well.position.y + Math.sin(angle) * radius});
-          player += Math.max(value, 0);
-          enemy += Math.max(-value, 0);
-          samples++;
-        }
-      }
-      return Object.freeze({playerRatio: player / samples, enemyRatio: enemy / samples});
+      return GameWellControlSystem.ringControl(field, well.position, well);
     }
 
     function update() {
       const events = [];
       for (const well of wells) {
         const control = ringControl(well);
-        const surrounded = control.playerRatio + 1e-9 >= CAPTURE_RATIO ? 1 :
-          control.enemyRatio + 1e-9 >= CAPTURE_RATIO ? 2 : 0;
+        const surrounded = GameWellControlSystem.controllingOwner(control, CAPTURE_RATIO);
         if (!surrounded) {
           well.pendingOwner = 0;
           continue;

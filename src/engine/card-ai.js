@@ -45,8 +45,9 @@ const CardAI=(()=>{
         !seen.has(instance.name)&&seen.add(instance.name)).slice(0,3);
       return instances.length?[{instances}]:[];
     }
+    if(d.target==="reaction")return [];
     if(d.target==="summon")return B.cells.filter(c=>
-      legalSummonCell(owner,c)&&!reservedSummons.has(key(c.r,c.c))&&
+      legalSummonCell(owner,c,d.name)&&!reservedSummons.has(key(c.r,c.c))&&
       (d.name!=="真理之墙"||GameSpatialEffectProfiles.validPlacement(d.name,c)));
     if(d.name==="精准俯冲"){
       const units=own.filter(u=>u.height===2&&!continuousSpellBlockedUnit(u));
@@ -61,11 +62,20 @@ const CardAI=(()=>{
       }));
       return pairs;
     }
+    if(d.target==="constructSwap"){
+      const constructs=own.filter(unit=>unit.height===1&&!unit.footprint?.length&&
+        (hasTag(unit,"人偶")||hasTag(unit,"道具"))&&!continuousSpellBlockedUnit(unit)&&
+        !invokeUnitEffect(unit,"forcedMoveImmune"));
+      const targets=enemy.filter(unit=>unit.height===1&&!unit.footprint?.length&&
+        !continuousSpellBlockedUnit(unit)&&!invokeUnitEffect(unit,"forcedMoveImmune"));
+      return constructs.flatMap(first=>targets.map(second=>({first,second})));
+    }
     if(d.target==="own")return own.filter(u=>!continuousSpellBlockedUnit(u));
     if(d.target==="groundOwn")return own.filter(u=>u.height===1&&!continuousSpellBlockedUnit(u));
     if(d.target==="flying")return own.filter(u=>u.height===2&&!continuousSpellBlockedUnit(u));
     if(d.target==="enemy")return enemy.filter(u=>!continuousSpellBlockedUnit(u)&&
-      (d.name!=="索引重排"||!u.eternal));
+      (d.name!=="索引重排"||!u.eternal)&&
+      (d.name!=="谢幕断头台"||u.hp<=2&&!invokeUnitEffect(u,"instantKillImmune")));
     if(d.target==="cell")return B.cells.filter(c=>!continuousRegionAt("spellBlock",c)&&
       GameSpatialEffectProfiles.validPlacement(d.name,c)&&
       (owner===1?c.c<35:c.c>25)&&
@@ -96,18 +106,22 @@ const CardAI=(()=>{
     return compareScoreArrays(b.score,a.score);
   }
 
-  function bestPlay(d,owner,reservedSummons=new Set()){
+  function playsFor(d,owner,reservedSummons=new Set()){
     const plays=targetsFor(d,owner,reservedSummons).map(target=>analyze(d,owner,target))
       .filter(x=>x.meaningful);
     plays.sort(compareImpact);
-    return plays[0];
+    return plays;
+  }
+
+  function bestPlay(d,owner,reservedSummons=new Set()){
+    return playsFor(d,owner,reservedSummons)[0];
   }
 
   function register(names,evaluator){
     (Array.isArray(names)?names:[names]).forEach(name=>evaluators.set(name,evaluator));
   }
 
-  return {register,targetsFor,analyze,bestPlay,ownerImpact,
+  return {register,targetsFor,analyze,playsFor,bestPlay,ownerImpact,
     continuousCrystalImpact,makeImpact,compareImpact};
 })();
 

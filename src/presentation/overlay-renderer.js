@@ -83,11 +83,23 @@
       return;
     }
     if (shape.kind === "rasterMask") {
-      for (const rect of shape.rects) {
-        const left = rect.minColumn / shape.width * global.GameWorldSpace.width;
-        const right = (rect.maxColumn + 1) / shape.width * global.GameWorldSpace.width;
-        const top = rect.minRow / shape.height * global.GameWorldSpace.height;
-        const bottom = (rect.maxRow + 1) / shape.height * global.GameWorldSpace.height;
+      let traced = 0;
+      for (let rowIndex = 0; rowIndex < shape.rows.length && traced < 4096; rowIndex++) {
+        const spans = shape.rows[rowIndex];
+        for (let index = 0; index < spans.length && traced < 4096; index += 2, traced++) {
+          const left = spans[index] / shape.width * global.GameWorldSpace.width;
+          const right = (spans[index + 1] + 1) / shape.width * global.GameWorldSpace.width;
+          const top = (shape.minRow + rowIndex) / shape.height * global.GameWorldSpace.height;
+          const bottom = (shape.minRow + rowIndex + 1) / shape.height * global.GameWorldSpace.height;
+          const points = [{x:left,y:top},{x:right,y:top},{x:right,y:bottom},{x:left,y:bottom}].map(camera.worldToScreen);
+          context.moveTo(points[0].x, points[0].y);
+          for (const point of points.slice(1)) context.lineTo(point.x, point.y);
+          context.closePath();
+        }
+      }
+      if (traced >= 4096) {
+        const bounds = global.GameContinuousGeometry.bounds(shape);
+        const left = bounds.minX, right = bounds.maxX, top = bounds.minY, bottom = bounds.maxY;
         const points = [{x:left,y:top},{x:right,y:top},{x:right,y:bottom},{x:left,y:bottom}].map(camera.worldToScreen);
         context.moveTo(points[0].x, points[0].y);
         for (const point of points.slice(1)) context.lineTo(point.x, point.y);
@@ -172,6 +184,8 @@
     const effectCache = new Map();
     const wellSprite = global.Image ? new global.Image() : null;
     if (wellSprite) wellSprite.src = "images/ink_well_states_transparent.webp";
+    const mapItemSprite = global.Image ? new global.Image() : null;
+    if (mapItemSprite) mapItemSprite.src = global.GameMapItemSystem?.atlasUrl||"images/battle_map_items_atlas.png";
 
     function circle(point, radius, fill, stroke = "#fff") {
       const screen = camera.worldToScreen(point);
@@ -201,6 +215,45 @@
       if (!rendered) circle(position, scale * .45,
         well.owner === 1 ? "#58a9ef" : well.owner === 2 ? "#d65b83" : "#d1ae4e");
       return screen;
+    }
+
+    function drawMapItemFrame(frame,position,scale,sizeU=2.35){
+      if(!mapItemSprite?.complete||!mapItemSprite.naturalWidth)return false;
+      const columns=global.GameMapItemSystem.atlasColumns,rows=global.GameMapItemSystem.atlasRows;
+      const frameWidth=mapItemSprite.naturalWidth/columns,frameHeight=mapItemSprite.naturalHeight/rows;
+      const column=frame%columns,row=Math.floor(frame/columns),screen=camera.worldToScreen(position);
+      const size=scale*sizeU;
+      context.save();context.imageSmoothingEnabled=true;
+      context.drawImage(mapItemSprite,column*frameWidth,row*frameHeight,frameWidth,frameHeight,
+        screen.x-size/2,screen.y-size*.58,size,size);
+      context.restore();
+      return true;
+    }
+
+    function drawTemporaryItems(battle,now){
+      for(const item of battle.temporaryItems||[]){
+        const definition=global.GameMapItemSystem.get(item.typeId);
+        if(!definition)continue;
+        const position=global.GameBattlefieldAdapter.cellToWorld(item.cell),screen=camera.worldToScreen(position);
+        const scale=camera.scaleAt(position),radius=scale*.78;
+        drawMapItemFrame(definition.frame,position,scale);
+        context.save();
+        context.strokeStyle=item.claimOwner===1?"rgba(105,197,255,.96)":
+          item.claimOwner===2?"rgba(255,114,151,.96)":"rgba(244,211,126,.7)";
+        context.lineWidth=Math.max(1.4,scale*.09);
+        context.beginPath();context.arc(screen.x,screen.y,radius,0,Math.PI*2);context.stroke();
+        if(item.progress>0){
+          context.lineWidth=Math.max(2.2,scale*.15);
+          context.lineCap="round";
+          context.beginPath();context.arc(screen.x,screen.y,radius,-Math.PI/2,
+            -Math.PI/2+Math.PI*2*item.progress/item.required);context.stroke();
+        }
+        context.globalAlpha=.75+.15*Math.sin(now*.003+item.spawnRound);
+        context.fillStyle="#f7e6b4";context.font=`bold ${Math.max(8,scale*.34)}px sans-serif`;
+        context.textAlign="center";context.textBaseline="middle";
+        context.fillText(`${item.progress}/${item.required}`,screen.x,screen.y+radius+Math.max(7,scale*.28));
+        context.restore();
+      }
     }
 
     function previewUnitIds(battle, units) {
@@ -325,11 +378,92 @@
       }
     }
 
+    function drawElitBossOverlay(battle,now){
+      const state=battle.elitBoss;
+      if(!battle.isElitBoss||!state)return;
+      context.save();
+      for(const zone of state.forecast||[]){
+        const scale=camera.scaleAt(zone.center);
+        traceShape(context,global.GameContinuousGeometry.circle(zone.center,zone.radius),camera);
+        context.fillStyle=zone.fatal?"rgba(34,88,158,.2)":"rgba(65,151,220,.14)";
+        context.fill();
+        context.setLineDash([Math.max(4,scale*.2),Math.max(3,scale*.14)]);
+        context.lineDashOffset=-now/70;
+        context.strokeStyle=zone.fatal?"rgba(119,205,255,.98)":"rgba(112,190,238,.82)";
+        context.lineWidth=Math.max(1.4,scale*.07);
+        context.stroke();
+      }
+      context.setLineDash([]);
+      const umbrella=state.umbrella;
+      if(umbrella?.active){
+        const center=umbrella.path[umbrella.index];
+        const next=umbrella.path[(umbrella.index+1)%umbrella.path.length];
+        const from=camera.worldToScreen(center),to=camera.worldToScreen(next),scale=camera.scaleAt(center);
+        context.beginPath();context.moveTo(from.x,from.y);context.lineTo(to.x,to.y);
+        context.setLineDash([Math.max(5,scale*.22),Math.max(4,scale*.18)]);
+        context.strokeStyle="rgba(229,216,173,.75)";context.lineWidth=Math.max(1.4,scale*.06);context.stroke();
+        context.setLineDash([]);
+        traceShape(context,global.GameContinuousGeometry.circle(center,umbrella.radius),camera);
+        context.fillStyle="rgba(222,205,167,.09)";context.fill();context.strokeStyle="rgba(241,225,184,.9)";context.lineWidth=Math.max(2,scale*.09);context.stroke();
+      }
+      for(const anchor of state.anchors){
+        const screen=camera.worldToScreen(anchor.point),scale=camera.scaleAt(anchor.point);
+        traceShape(context,global.GameContinuousGeometry.circle(anchor.point,anchor.stable?4.4:3.8),camera);
+        context.fillStyle=anchor.stable?"rgba(66,159,209,.2)":"rgba(54,99,150,.1)";context.fill();
+        context.strokeStyle=anchor.stable?"rgba(128,224,255,.98)":"rgba(104,155,207,.8)";
+        context.lineWidth=Math.max(1.5,scale*(anchor.stable?.1:.06));context.stroke();
+        context.fillStyle=anchor.stable?"#d2f5ff":"#9dc8e6";context.font=`bold ${Math.max(9,scale*.38)}px sans-serif`;
+        context.textAlign="center";context.textBaseline="middle";context.fillText(anchor.stable?"◆":`${anchor.progress}/2`,screen.x,screen.y);
+      }
+      const hud=camera.worldToScreen({x:30,y:2.2});
+      context.setLineDash([]);context.textAlign="center";context.textBaseline="top";
+      context.font="bold 13px sans-serif";context.fillStyle="rgba(236,247,255,.96)";
+      context.fillText(`终雨 ${state.phase}/3 · ${state.phaseName}${state.phase===3?` · 维持 ${state.maintenanceRounds}/3`:""}`,hud.x,hud.y);
+      context.restore();
+    }
+
+    function drawIntentDanger(battle,now){
+      const intent=battle?.intents?.[0];
+      if(!intent?.dangerShapes?.length)return;
+      context.save();
+      for(const danger of intent.dangerShapes){
+        const raw=danger.center;
+        const center=raw?.x!==undefined?raw:global.GameBattlefieldAdapter.cellToWorld(raw);
+        if(!center)continue;
+        const scale=camera.scaleAt(center);
+        context.setLineDash([Math.max(4,scale*.2),Math.max(3,scale*.15)]);
+        context.lineDashOffset=-now/60;
+        if(danger.kind==="vertical"){
+          const half=(danger.widthU||10)/2;
+          const left=camera.worldToScreen({x:center.x-half,y:0});
+          const right=camera.worldToScreen({x:center.x+half,y:global.GameWorldSpace.height});
+          context.beginPath();context.rect(left.x,left.y,right.x-left.x,right.y-left.y);
+        }else{
+          context.beginPath();appendProjectedCircle(context,center,danger.radiusU||.72,camera,56);
+        }
+        context.fillStyle="rgba(210,79,99,.13)";context.fill();
+        context.strokeStyle="rgba(247,154,164,.9)";context.lineWidth=Math.max(1.3,scale*.06);context.stroke();
+      }
+      context.restore();
+    }
+
+    function drawKeyboardTarget(battle){
+      const center=battle?.keyboardTarget;if(!center)return;
+      const screen=camera.worldToScreen(center),scale=camera.scaleAt(center),radius=Math.max(8,scale*.52);
+      context.save();context.strokeStyle="rgba(255,232,151,.98)";context.lineWidth=Math.max(2,scale*.08);
+      context.beginPath();context.arc(screen.x,screen.y,radius,0,Math.PI*2);context.stroke();
+      context.beginPath();context.moveTo(screen.x-radius-5,screen.y);context.lineTo(screen.x+radius+5,screen.y);
+      context.moveTo(screen.x,screen.y-radius-5);context.lineTo(screen.x,screen.y+radius+5);context.stroke();context.restore();
+    }
+
     function draw(battle, size, now = 0) {
       context.clearRect(0, 0, size.width, size.height);
       drawSpellBlockRegions(battle);
       drawStudyRegions(battle, now);
-      const units = battle.units.filter(unit => !unit.dead);
+      drawElitBossOverlay(battle,now);
+      drawIntentDanger(battle,now);
+      drawKeyboardTarget(battle);
+      const units = battle.units.filter(unit => !unit.dead&&!(unit.hidden&&unit.owner===2&&!unit.revealed));
       const highlightedUnits = previewUnitIds(battle, units);
 
       const summonPreview = summonIntentPreview(battle);
@@ -375,6 +509,8 @@
         context.restore();
       }
 
+      drawTemporaryItems(battle,now);
+
       for (const well of battle.wells) {
         const position = global.GameBattlefieldAdapter.cellToWorld(well.cell);
         const scale = camera.scaleAt(position);
@@ -399,6 +535,7 @@
         const scale = camera.scaleAt(position);
         const radius = scale * (unit.body?.radius ?? .62);
         const highlighted = highlightedUnits.has(unit.id);
+        if(unit.mapSpriteFrame!==undefined)drawMapItemFrame(unit.mapSpriteFrame,position,scale,3.1);
         context.save();
         if (highlighted) {
           context.fillStyle = "rgba(255,231,112,.28)";
@@ -410,7 +547,8 @@
           context.fill(); context.stroke();
         }
         context.shadowBlur = 0;
-        context.strokeStyle = highlighted ? "#fff1a8" : unit.owner === 1 ? "#8fd2ff" : "#ff9cb4";
+        context.strokeStyle = highlighted ? "#fff1a8" : unit.neutralBeast ? "#d9c68f" :
+          unit.owner === 1 ? "#8fd2ff" : "#ff9cb4";
         context.lineWidth = Math.max(.8, scale * .065);
         context.beginPath(); appendProjectedCircle(context, position, unit.body?.radius ?? .62, camera); context.stroke();
         if (unit.shield > 0) {
@@ -431,6 +569,7 @@
     summonIntentPreview, summonIntentAtPoint,
       wellSpriteUrl:"images/ink_well_states_transparent.webp",
     wellVisualSizeU:WELL_VISUAL_SIZE_U,
+    mapItemSpriteUrl:"images/battle_map_items_atlas.png",
     wellBillboard:true,
     wellStateTransition:false,
     crystalOverlayAnimated: false, create

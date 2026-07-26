@@ -68,9 +68,8 @@
   });
 
   register("emergency-generator", {
-    summon({unit, side, sourceInstance, api}) {
+    summon({unit, api}) {
       api.gainInk(unit.owner, 1, unit.name);
-      api.discardOther(side, sourceInstance, "应急发电机");
     },
     turnEnd({unit, api}) {
       api.gainInk(unit.owner, 2, unit.name);
@@ -194,11 +193,10 @@
   });
 
   register("system-maintenance", {
-    play({owner, target, sourceInstance, api}) {
+    play({target, api}) {
       const unit = api.asUnit(target);
       if (unit.resource) {
         unit.duration += 1;
-        api.discardOther(api.side(owner), sourceInstance, "系统维护过载");
       } else {
         unit.hp = Math.min(unit.maxHp, unit.hp + 2);
       }

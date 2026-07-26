@@ -91,15 +91,24 @@ function setupCanvas(){
   };
   overlayCanvas.onclick=canvasClick;
   window.onkeydown=e=>{
-    if(e.code==="Space"){e.preventDefault();centerCamera()}
-    if(e.key==="Escape"){
+    if(["INPUT","SELECT","TEXTAREA"].includes(e.target?.tagName))return;
+    const action=GamePresentationSettingsSystem.actionForCode(presentationSettings,e.code);
+    if(action==="centerField"){e.preventDefault();centerCamera()}
+    if(action==="cancel"){
       if(document.getElementById("modal").classList.contains("open")&&modalAction)cancelSpecialCard();
       else if(document.getElementById("modal").classList.contains("open"))closeModal();
       else if(B?.selected?.kind==="archiveTarget"||B?.selected?.kind==="skill")cancelArchiveSelection();
       else if(B&&!B.ended)pauseMenu();
     }
-    if("12345".includes(e.key)&&B?.current===1){
-      const i=+e.key-1;
+    if(document.getElementById("modal").classList.contains("open"))return;
+    if(action==="endTurn"&&B?.current===1&&!B.busy&&!B.awaitingFrenzyStep){e.preventDefault();endTurn()}
+    if(action==="frenzyStep"&&B?.awaitingFrenzyStep){e.preventDefault();advanceFrenzyStep()}
+    if(action==="slower"){e.preventDefault();shiftBattleSpeed(-1)}
+    if(action==="faster"){e.preventDefault();shiftBattleSpeed(1)}
+    if(["targetUp","targetDown","targetLeft","targetRight"].includes(action)){e.preventDefault();moveKeyboardBattleTarget(action)}
+    if(action==="confirmTarget"){e.preventDefault();confirmKeyboardBattleTarget()}
+    if(/^card[1-5]$/.test(action||"")&&B?.current===1){
+      const i=Number(action.slice(-1))-1;
       if(B.player.hand[i])selectCard(B.player.hand[i].id);
     }
   };
@@ -173,7 +182,7 @@ function unitAtHoverPoint(screenPoint){
   const worldPoint=continuousCamera.screenToWorld(screenPoint);
   let match=null,best=Infinity;
   for(const unit of B.units){
-    if(unit.dead)continue;
+    if(unit.dead||unit.hidden&&unit.owner===2&&!unit.revealed)continue;
     const position=GameBattlefieldAdapter.unitPosition(unit);
     const visualPosition=unitVisualHoverPoint(unit);
     const bodyDistance=GameWorldSpace.distance(position,worldPoint);
@@ -200,6 +209,42 @@ function wellAtHoverPoint(screenPoint){
     if(distance<=hitRadius&&distance<best){match=well;best=distance}
   }
   return match;
+}
+
+function mapItemAtHoverPoint(screenPoint){
+  if(!B)return null;
+  const worldPoint=continuousCamera.screenToWorld(screenPoint);
+  return (B.temporaryItems||[]).map(item=>({item,distance:GameWorldSpace.distance(
+    GameBattlefieldAdapter.cellToWorld(item.cell),worldPoint
+  )})).filter(entry=>entry.distance<=1).sort((left,right)=>left.distance-right.distance)[0]?.item||null;
+}
+
+function mapItemSpriteStyle(frame){
+  const column=frame%GameMapItemSystem.atlasColumns,row=Math.floor(frame/GameMapItemSystem.atlasColumns);
+  const x=column/(GameMapItemSystem.atlasColumns-1)*100;
+  const y=row/(GameMapItemSystem.atlasRows-1)*100;
+  return `--map-item-x:${x}%;--map-item-y:${y}%`;
+}
+
+function mapItemHoverHtml(item){
+  const definition=GameMapItemSystem.get(item.typeId);
+  const claimant=B.units.find(unit=>!unit.dead&&unit.id===item.claimantUnitId);
+  return `<article class="map-item-hover">
+    <div class="map-item-sprite" style="${mapItemSpriteStyle(definition.frame)}"></div>
+    <div><span class="card-meta">临时战场物品</span><h3>${definition.name}</h3>
+      <p>${definition.description}</p>
+      <p><b>持续占领 ${item.progress}/${item.required}</b>${claimant?` · ${ownerName(claimant.owner)}「${claimant.name}」`:""}</p></div>
+  </article>`;
+}
+
+function beastHoverHtml(unit){
+  const current=currentUnitStats(unit);
+  return `<article class="map-item-hover">
+    <div class="map-item-sprite" style="${mapItemSpriteStyle(GameMapItemSystem.beastFrame)}"></div>
+    <div><span class="card-meta">中立战场生物</span><h3>${unit.name}</h3>
+      <p>缓慢移动且没有攻击性。每次行动后清除附近的敌方墨迹。</p>
+      <p><b>攻击 ${current.attack} · 耐久 ${current.hp}/${current.maxHp} · 移动 ${current.move} · 涂色 ${current.paint}</b></p></div>
+  </article>`;
 }
 
 function summonIntentAtHoverPoint(screenPoint){
@@ -238,9 +283,9 @@ function showIntentHoverCard(intent,event,source="intent"){
   const definition=intentDefinition(intent);
   if(!definition){hideUnitHoverCard();return false}
   const id=`intent-${intent.instanceId??intent.name}`;
-  const signature=["intent",intent.instanceId,intent.name,intent.targetHint,intent.meaningful].join(":");
+  const signature=["intent",intent.instanceId,intent.name,intent.targetHint,intent.meaningful,intent.reasonText,intent.rangeText].join(":");
   if(unitHoverState.id!==id||unitHoverState.signature!==signature){
-    unitHoverCard.innerHTML=cardVisual(definition,{className:"unit-hover-game-card intent-hover-game-card"});
+    unitHoverCard.innerHTML=`${cardVisual(definition,{className:"unit-hover-game-card intent-hover-game-card"})}<div class="intent-public-detail"><b>选择原因</b><span>${intent.reasonText||"敌方已锁定这项行动。"}</span><b>公开范围</b><span>${intent.rangeText||intent.targetHint}</span></div>`;
     unitHoverCard.dataset.intentId=String(intent.instanceId??intent.name);
     unitHoverCard.dataset.intentSource=source;
     unitHoverCard.removeAttribute("data-unit-id");
@@ -272,6 +317,7 @@ function hideUnitHoverCard(){
   unitHoverCard.hidden=true;
   unitHoverCard.removeAttribute("data-unit-id");
   unitHoverCard.removeAttribute("data-well-id");
+  unitHoverCard.removeAttribute("data-map-item-id");
   unitHoverCard.removeAttribute("data-intent-id");
   unitHoverCard.removeAttribute("data-intent-source");
   unitHoverState={id:null,signature:""};
@@ -287,7 +333,8 @@ function updateUnitHoverCard(event){
     const signature=["unit",current.attack,current.hp,current.maxHp,current.move,current.paint,base.attack,base.hp,base.move,base.paint].join(":");
     if(unitHoverState.id!==unit.id||unitHoverState.signature!==signature){
       const definition=unitHoverDefinition(unit);
-      unitHoverCard.innerHTML=cardVisual(definition,{className:"unit-hover-game-card",footerHtml:unitHoverFooter(unit)});
+      unitHoverCard.innerHTML=unit.neutralBeast?beastHoverHtml(unit):
+        cardVisual(definition,{className:"unit-hover-game-card",footerHtml:unitHoverFooter(unit)});
       unitHoverCard.dataset.unitId=unit.id;
       unitHoverCard.removeAttribute("data-well-id");
       unitHoverCard.removeAttribute("data-intent-id");
@@ -295,8 +342,21 @@ function updateUnitHoverCard(event){
       unitHoverState={id:unit.id,signature};
     }
   }else{
-    const well=wellAtHoverPoint(screenPoint);
-    if(well){
+    const item=mapItemAtHoverPoint(screenPoint);
+    if(item){
+      const signature=`map-item:${item.typeId}:${item.claimantUnitId}:${item.progress}`;
+      if(unitHoverState.id!==item.id||unitHoverState.signature!==signature){
+        unitHoverCard.innerHTML=mapItemHoverHtml(item);
+        unitHoverCard.dataset.mapItemId=item.id;
+        unitHoverCard.removeAttribute("data-unit-id");
+        unitHoverCard.removeAttribute("data-well-id");
+        unitHoverCard.removeAttribute("data-intent-id");
+        unitHoverCard.removeAttribute("data-intent-source");
+        unitHoverState={id:item.id,signature};
+      }
+    }else{
+      const well=wellAtHoverPoint(screenPoint);
+      if(well){
       const signature=`well:${well.owner}:${well.pending}`;
       if(unitHoverState.id!==`well-${well.id}`||unitHoverState.signature!==signature){
         unitHoverCard.innerHTML=cardVisual(wellHoverDefinition(),{
@@ -306,15 +366,17 @@ function updateUnitHoverCard(event){
         });
         unitHoverCard.dataset.wellId=well.id;
         unitHoverCard.removeAttribute("data-unit-id");
+        unitHoverCard.removeAttribute("data-map-item-id");
         unitHoverCard.removeAttribute("data-intent-id");
         unitHoverCard.removeAttribute("data-intent-source");
         unitHoverState={id:`well-${well.id}`,signature};
       }
-    }else{
-      const intent=summonIntentAtHoverPoint(screenPoint);
-      if(!intent){hideUnitHoverCard();return}
-      showIntentHoverCard(intent,event,"battlefield");
-      return;
+      }else{
+        const intent=summonIntentAtHoverPoint(screenPoint);
+        if(!intent){hideUnitHoverCard();return}
+        showIntentHoverCard(intent,event,"battlefield");
+        return;
+      }
     }
   }
   unitHoverCard.hidden=false;
@@ -362,7 +424,9 @@ function canvasClick(e){
   const continuousCard=(B.selected?.kind==="card"||B.selected?.kind==="archiveTarget")&&selectedProfile?.target==="point";
   if(!c&&!continuousSkill&&!continuousCard)return;
 
-  if(B.selected?.kind==="archiveTarget"){
+  if(B.selected?.kind==="mapItemWarp"){
+    finishMapItemWarp(c);
+  }else if(B.selected?.kind==="archiveTarget"){
     const d=B.selected.def;
     const target=d.target==="cell"&&selectedProfile?.target==="point"?worldPoint:
       d.target==="cell"||d.target==="summon"?c:unitAt(c);
@@ -380,15 +444,38 @@ function canvasClick(e){
     finishDive(c);
   }else if(B.selected?.kind==="swap"){
     finishSwap(unitAt(c));
+  }else if(B.selected?.kind==="alisaSwap"){
+    finishAlisaSwap(unitAt(c));
   }else{
     const u=unitAt(c);
+    const item=c.mapItem;
     const statuses=u?[u.rooted||u.skipMoveOnce?"禁行":"",u.silencedOnce?"沉默":"",
       u.halfDamage?"伤害减半":"",u.eternal?"永恒结晶":"",
       GameStatusSystem.has(u,"20735.cooling")?"冷却":""].filter(Boolean):[];
     document.getElementById("selectionInfo").innerHTML=u
       ?unitDetailHtml(u,statuses)
+      :item?GameMapItemView.itemDetail(GameMapItemSystem.get(item.typeId),item)
       :`格子 ${c.r},${c.c}<br>归属：${ownerName(c.owner)}<br>${c.crystal?"结晶化 · 不受任何地块效果影响<br>":""}${c.studied?"精研 ":""}${c.spellBlocked?"噤声":""}`;
   }
+}
+
+function moveKeyboardBattleTarget(action){
+  if(!B||B.ended||!document.getElementById("battle")?.classList.contains("active"))return false;
+  const current=B.keyboardTarget||{x:GameWorldSpace.width/2,y:GameWorldSpace.height/2};
+  const delta={targetUp:[0,-1],targetDown:[0,1],targetLeft:[-1,0],targetRight:[1,0]}[action];
+  if(!delta)return false;
+  B.keyboardTarget={x:clamp(current.x+delta[0],0,GameWorldSpace.width),y:clamp(current.y+delta[1],0,GameWorldSpace.height)};
+  B.dirty=true;drawBattle();
+  const cell=GameBattlefieldAdapter.worldToCell(B.keyboardTarget,B.cells);
+  document.getElementById("selectionInfo").innerHTML=`<b>键盘战场光标</b><br>${cell?`格子 ${cell.r},${cell.c}`:`坐标 ${B.keyboardTarget.x.toFixed(1)}U, ${B.keyboardTarget.y.toFixed(1)}U`} · 按确认目标键执行。`;
+  return true;
+}
+
+function confirmKeyboardBattleTarget(){
+  if(!B?.keyboardTarget||B.busy||B.current!==1)return false;
+  const screen=continuousCamera.worldToScreen(B.keyboardTarget),rect=overlayCanvas.getBoundingClientRect();
+  canvasClick({clientX:rect.left+screen.x,clientY:rect.top+screen.y});
+  return true;
 }
 
 function statDetail(label,base,current,enhanced){
@@ -400,7 +487,7 @@ function statDetail(label,base,current,enhanced){
 function unitDetailHtml(unit,statuses=[]){
   const base=unitBaseStats(unit),current=currentUnitStats(unit);
   const hpCurrent=`${current.hp}/${current.maxHp}`;
-  return `<b>${unit.name}</b><br>阵营：${ownerName(unit.owner)}<br>
+  return `<b>${unit.name}</b><br>阵营：${unit.neutralBeast?`中立（受${ownerName(unit.owner)}引导）`:ownerName(unit.owner)}<br>
     ${statDetail("攻击",base.attack,current.attack,current.attack>base.attack)} ·
     ${statDetail("耐久",base.hp,hpCurrent,current.maxHp>base.hp)}<br>
     ${statDetail("移动",base.move,current.move,current.move>base.move)} ·
@@ -499,7 +586,7 @@ function drawLegacyBattle(){
     ctx.restore();
   }
 
-  const units=[...B.units].filter(u=>!u.dead).sort((a,b)=>a.height-b.height);
+  const units=[...B.units].filter(u=>!u.dead&&!(u.hidden&&u.owner===2&&!u.revealed)).sort((a,b)=>a.height-b.height);
   for(const u of units){
     const p=screenPos(u.cell),s=HEX*B.camera.scale;
     const y=p.y-(u.height===2?s*.9:0);

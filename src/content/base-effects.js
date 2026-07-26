@@ -65,14 +65,23 @@ function executeCard(d,owner,target,context={}){
     }
 
     case "乱序风暴":
-      B.units.filter(u=>!u.dead&&u.height===2&&!continuousSpellBlockedUnit(u)).forEach(u=>{
-        const legal=B.cells.filter(c=>!c.air&&!c.spellBlocked);
-        const dest=legal[Math.floor(B.rng()*legal.length)];
-        if(dest){
-          u.cell.air=null;u.cell=dest;dest.air=u;
-          landUnit(u);
-          paintContinuousArea(u,u.owner,25,{radiusU:3,style:"fan",seed:u.id+B.global,source:"card"});
-        }
+      GameDisorderStormSystem.resolve(B,{
+        pointForCell:GameBattlefieldAdapter.cellToWorld,
+        pointForUnit:GameBattlefieldAdapter.unitPosition,
+        unitBlocked:continuousSpellBlockedUnit,
+        blockedAt:point=>B.spatial?.regions?.has("spellBlock",point),
+        rng:B.rng,
+        moveAndLand:(unit,destination)=>{
+          const origin=unit.cell;
+          if(origin.air===unit)origin.air=null;
+          unit.cell=destination;destination.air=unit;
+          if(landUnit(unit,destination))return true;
+          destination.air=null;unit.cell=origin;origin.air=unit;
+          return false;
+        },
+        paint:(unit,storm)=>paintContinuousArea(unit,unit.owner,storm.areaU2,{
+          radiusU:storm.radiusU,style:"fan",seed:unit.id+B.global,source:"card",areaCompensation:2.2,pressure:false
+        })
       });
       break;
 
