@@ -15,6 +15,27 @@ git clone https://github.com/rurumia/Fading-Edge.git
 
 游戏无需安装、无需构建，也不需要启动本地服务器。推荐使用最新版 Chrome 或 Edge。请保留仓库原有目录结构，否则图片、动画和代码资源可能无法正常加载。
 
+## 更新已有版本
+
+如果已经通过 Git 下载过游戏，不需要删除旧文件或重新克隆仓库。进入原来的 `Fading-Edge` 文件夹后执行：
+
+```powershell
+git pull origin main
+```
+
+更新完成后，继续双击 **`Fading Edge.html`** 即可运行最新版。
+
+如果曾修改过游戏文件并因此出现更新冲突，可以放弃这些本地代码修改，强制同步到仓库最新版：
+
+```powershell
+git fetch origin
+git reset --hard origin/main
+```
+
+> **注意：** `git reset --hard` 会清除所有受 Git 管理文件中的本地修改，请先备份需要保留的代码或素材。上述 Git 更新命令只更新仓库文件，不会主动删除浏览器本地存储中的游戏进度和手动存档。
+
+只有第一次下载游戏，或者原文件夹已经损坏、丢失时，才需要重新执行 `git clone`。
+
 ## 游戏内容
 
 - 完整的法师大厅、角色选择、卡组预览与构筑流程
