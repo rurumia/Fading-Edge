@@ -14,6 +14,7 @@
     let dirtyBounds = null;
     let playerControlTotal = 0;
     let enemyControlTotal = 0;
+    let revision = 0;
 
     function pointAt(column, row) {
       return {
@@ -122,7 +123,10 @@
           }
         }
       }
-      if (changedSamples) markDirty(box);
+      if (changedSamples) {
+        markDirty(box);
+        revision++;
+      }
       return Object.freeze({
         changedSamples,
         ownAreaAdded: ownAreaAdded / CONTROL_SCALE * sampleArea,
@@ -309,7 +313,8 @@
 
     return Object.freeze({
       width, height, sample, sampleRaster, apply, measure, analyze, touchesCircle,
-      captureMask, largestComponentMask, hash, snapshot, consumeDirtyBounds
+      captureMask, largestComponentMask, hash, snapshot, consumeDirtyBounds,
+      version: () => revision
     });
   }
 

@@ -238,7 +238,7 @@ function crystallizeInkInCircle(target,radius,context={}){
   const boundary=GameContinuousGeometry.circle(center,radius);
   const signs=context.allOwners?[1,-1]:[ownerSign(context.owner)];
   const regions=signs.map(sign=>{
-    const mask=B.spatial.paint.captureMask(boundary,{owner:sign,excludeCrystal:true});
+    const mask=captureUncrystallizedInkMask(boundary,sign);
     const id=context.allOwners&&context.id?`${context.id}-${sign}`:context.id;
     return crystallizeInkMask(mask,{...context,id,owner:sign});
   }).filter(Boolean);
@@ -310,6 +310,18 @@ function subtractRasterMask(source,blocker){
   });
 }
 
+function captureUncrystallizedInkMask(boundary,owner){
+  const paint=B?.spatial?.paint,registry=B?.spatial?.regions;
+  if(!paint)return null;
+  const source=paint.captureMask(boundary,{owner:ownerSign(owner)});
+  if(!source||!registry)return source;
+  const bounds=boundary?GameContinuousGeometry.bounds(boundary):GameContinuousGeometry.bounds(source);
+  const crystals=(registry.candidates?.(bounds)||registry.list("crystal"))
+    .filter(region=>region.type==="crystal")
+    .map(region=>rasterizeContinuousShape(region.shape));
+  return crystals.length?subtractRasterMask(source,unionRasterMasks(crystals)):source;
+}
+
 function permittedContinuousMask(shape,operation={}){
   const source=rasterizeContinuousShape(shape);
   const registry=B?.spatial?.regions;
@@ -365,9 +377,13 @@ function expandFriendlyCrystalInk(owner,distanceU){
 }
 
 function crystallizeAllFriendlyInkInHalf(owner,context={}){
-  const sign=ownerSign(owner);
   const boundary=GameContinuousGeometry.rect({x:owner===1?15:45,y:15},30,30);
-  const mask=B.spatial?.paint?.captureMask(boundary,{owner:sign});
+  const masks=[captureUncrystallizedInkMask(boundary,owner)];
+  if(GameRoleSkillAugmentationSystem?.active(B,"fine-margin-annotation",owner)){
+    B.spatial.regions.list("study").filter(region=>region.owner===ownerSign(owner))
+      .forEach(region=>masks.push(captureUncrystallizedInkMask(region.shape,owner)));
+  }
+  const mask=unionRasterMasks(masks.filter(Boolean));
   return crystallizeInkMask(mask,{...context,owner});
 }
 
@@ -402,6 +418,12 @@ function paintContinuousArea(target,owner,targetArea,context={}){
     });
   }
   if(total.changedSamples)B.dirty=true;
+  if(total.changedSamples){
+    const area=total.ownAreaAdded+total.enemyAreaRemoved;
+    const transactionId=`battle:${B.seed}:area:${context.source||"effect"}:${B.global}:${Math.round(area*10)}`;
+    GameBattleRelicBridge?.emit(B,"territoryPainted",{owner,area,sourceType:context.source||"unit",continuousAreaId:transactionId},{transactionId:`${transactionId}:paint`});
+    GameBattleRelicBridge?.emit(B,"continuousAreaResolved",{owner,area,sourceType:context.source||"unit",continuousAreaId:transactionId},{transactionId:`${transactionId}:resolved`});
+  }
   return Object.freeze(total);
 }
 
@@ -418,6 +440,14 @@ function continuousShapeArea(shape){
   return (bounds.maxX-bounds.minX)*(bounds.maxY-bounds.minY);
 }
 
+window.GameContinuousMaskTools=Object.freeze({
+  rasterize:rasterizeContinuousShape,
+  union:unionRasterMasks,
+  subtract:subtractRasterMask,
+  captureUncrystallizedInk:captureUncrystallizedInkMask,
+  area:continuousShapeArea
+});
+
 const continuousRegionAreaCache=new WeakMap();
 
 function continuousRegionArea(type,owner){
@@ -431,26 +461,8 @@ function continuousRegionArea(type,owner){
   if(cache.has(key))return cache.get(key);
   const regions=registry.list(type).filter(region=>!sign||region.owner===sign);
   if(!regions.length){cache.set(key,0);return 0}
-  const samplesPerU=8;
-  const boxes=regions.map(region=>GameContinuousGeometry.bounds(region.shape));
-  const minX=Math.max(0,Math.min(...boxes.map(box=>box.minX)));
-  const maxX=Math.min(GameWorldSpace.width,Math.max(...boxes.map(box=>box.maxX)));
-  const minY=Math.max(0,Math.min(...boxes.map(box=>box.minY)));
-  const maxY=Math.min(GameWorldSpace.height,Math.max(...boxes.map(box=>box.maxY)));
-  const firstColumn=Math.max(0,Math.floor(minX*samplesPerU));
-  const lastColumn=Math.min(GameWorldSpace.width*samplesPerU-1,Math.ceil(maxX*samplesPerU)-1);
-  const firstRow=Math.max(0,Math.floor(minY*samplesPerU));
-  const lastRow=Math.min(GameWorldSpace.height*samplesPerU-1,Math.ceil(maxY*samplesPerU)-1);
-  let samples=0;
-  for(let row=firstRow;row<=lastRow;row++){
-    const y=(row+.5)/samplesPerU;
-    for(let column=firstColumn;column<=lastColumn;column++){
-      const point={x:(column+.5)/samplesPerU,y};
-      if(!regions.some(region=>GameContinuousGeometry.containsPoint(region.shape,point)))continue;
-      samples++;
-    }
-  }
-  const area=samples/(samplesPerU*samplesPerU);
+  const mask=unionRasterMasks(regions.map(region=>rasterizeContinuousShape(region.shape)));
+  const area=mask?continuousShapeArea(mask):0;
   cache.set(key,area);
   return area;
 }
@@ -492,7 +504,8 @@ function unitPassiveBonuses(unit){
 
 function attackFor(unit){
   const passive=unitPassiveBonuses(unit);
-  return Math.max(0,unit.attack+unit.bonusAttack+unit.effectAttack+(passive.attack||0));
+  const value=Math.max(0,unit.attack+unit.bonusAttack+unit.effectAttack+(passive.attack||0));
+  return GameBattleRelicBridge?.unitAttack(B,unit,value)??value;
 }
 
 function currentUnitStats(unit){
@@ -526,7 +539,14 @@ const GAME_API={
     const paintOperation={owner:operation.owner===2?-1:1,...operation};
     const permittedMask=permittedContinuousMask(shape,paintOperation);
     if(!permittedMask)return Object.freeze({changedSamples:0,ownAreaAdded:0,enemyAreaRemoved:0});
-    return B.spatial.paint.apply({...paintOperation,shape:permittedMask,skipRegionChecks:true});
+    const result=B.spatial.paint.apply({...paintOperation,shape:permittedMask,skipRegionChecks:true});
+    const area=(result?.ownAreaAdded||0)+(result?.enemyAreaRemoved||0);
+    if(area>0){
+      const transactionId=`battle:${B.seed}:spatial:${name}:${B.global}:${Math.round(area*10)}`;
+      GameBattleRelicBridge?.emit(B,"continuousAreaResolved",{owner:operation.owner,area,
+        sourceType:operation.source||"card",continuousAreaId:transactionId,shape},{transactionId});
+    }
+    return result;
   },
   paintArea(target,owner,area,context={}){return paintContinuousArea(target,owner,area,context)},
   protectShape(shape,unit){
@@ -591,9 +611,19 @@ const GAME_API={
     return true;
   },
   canSummonToken(cell){return !!cell&&!cell.ground&&!cell.well&&!cell.mapItem&&!continuousRegionAt("spellBlock",cell)},
-  summonStringPuppet(owner,cell){
-    return summonUnit(owner,"提线假人",cell,{attack:0,hp:1,move:0,paint:0,ai:"avoid"},
-      {resource:false,tags:["陷阱","人偶"],effectId:"alisa.string-puppet",hidden:true,allowAnyHalf:true});
+  summonStringPuppet(owner,cell,options={}){
+    const puppet=summonUnit(owner,"提线假人",cell,{attack:0,hp:1,move:0,paint:0,ai:"avoid"},
+      {
+        resource:false,tags:["陷阱","人偶"],effectId:"alisa.string-puppet",
+        hidden:true,allowAnyHalf:true,reportSummon:options.reportSummon!==false
+      });
+    if(puppet&&options.skillPuppet){
+      puppet.skillPuppet=true;
+      puppet.skillTrapBehavior=GameRoleSkillAugmentationSystem?.alisaTrapBehavior(B,puppet)||
+        Object.freeze({damage:1,range:1.15,pulls:false});
+      if(GameRoleSkillAugmentationSystem?.artifactLevel(B,"alisa")>=1)puppet.shield++;
+    }
+    return puppet;
   },
   summonCopy(source,cell){
     const copy=summonUnit(source.owner,source.cardName,cell,unitBaseStats(source),{
@@ -675,7 +705,11 @@ const GAME_API={
         GameWorldSpace.distance(center,GameBattlefieldAdapter.cellToWorld(b))||a.r-b.r||a.c-b.c)[0]||null;
   },
   archiveDiscardBatch(s,instances){
-    return GameArchiveSystem.archiveDiscardBatch(s,instances,instance=>getDef(instance).cost/2);
+    const archived=GameArchiveSystem.archiveDiscardBatch(s,instances,instance=>getDef(instance).cost/2);
+    archived.forEach(instance=>GameBattleRelicBridge?.emit(B,"cardArchived",{
+      owner:s.owner,cardId:instance.id,cardName:instance.name,cardTags:getDef(instance)?.tags||[],source:"singularity"
+    }));
+    return archived;
   }
 };
 
@@ -689,6 +723,7 @@ function drawOne(s){
     const instance=s.draw.pop();
     instance.handTurns=0;instance.archive=null;
     s.hand.push(instance);
+    GameBattleRelicBridge?.emit(B,"cardDrawn",{owner:s.owner,cardId:instance.id,cardTags:getDef(instance)?.tags||[]});
     return instance;
   }
   return null;
@@ -729,10 +764,12 @@ function summonUnit(owner,name,cell,stats=null,opt={}){
     bonusMove:0,bonusAttack:0,effectMove:0,effectAttack:0,effectPaint:0,permanentMove:0,
     effectId:opt.effectId||def?.effectId||null,tags:[...(opt.tags||def?.tags||[])],
     hidden:opt.hidden??def?.hidden??false,revealed:false,
-    eternal:false,lastLanded:false,copyOf:opt.copyOf||null,
+    eternal:false,lastLanded:false,copyOf:opt.copyOf||null,initial:Boolean(opt.initial),
     skipMoveOnce:false,silencedOnce:false,extraActions:0,
     lastMoveDirection:owner===1?0:3
   };
+  u.sourceCardId=opt.sourceInstance?.name||name;
+  u.temporary=Boolean(opt.temporary||opt.sourceInstance?.temporary);
   B.units.push(u);
   cell.ground=u;
   if(def?.wide){
@@ -740,7 +777,7 @@ function summonUnit(owner,name,cell,stats=null,opt={}){
     u.body={kind:"rect",width:def.wide,height:.8,radius:def.wide/2};
     u.footprint.forEach(part=>part.ground=u);
   }
-  if(!opt.initial)addLog(`${ownerName(owner)}召唤了「${name}」。`,owner===1?"p":"e");
+  if(!opt.initial&&opt.reportSummon!==false)addLog(`${ownerName(owner)}召唤了「${name}」。`,owner===1?"p":"e");
 
   if(name==="禁咒守卫")u.shield++;
   if(name==="真理之墙")applyWallAura(u);
@@ -748,6 +785,8 @@ function summonUnit(owner,name,cell,stats=null,opt={}){
   if(name==="冲锋白雀"&&!opt.initial)chargeForward(u,4,false);
 
   invokeUnitEffect(u,"summon",{sourceInstance:opt.sourceInstance});
+  GameBattleRelicBridge?.emit(B,"unitSummoned",{owner,unitId:u.id,unitTags:u.tags,sourceCardId:u.sourceCardId,
+    temporary:u.temporary,copy:Boolean(u.copyOf),initial:Boolean(opt.initial),policyId:u.actionLogic});
   if(typeof playUnitAnimation==="function")playUnitAnimation(u,"spawn",520/B.speed);
 
   B.dirty=true;
@@ -776,6 +815,7 @@ function removeUnit(u,death=true,options={}){
     unit:u,side:side(u.owner),death,api:GAME_API
   });
   u.dead=true;
+  GameBattleRelicBridge?.emit(B,"unitRemoved",{owner:u.owner,unitId:u.id,unitTags:u.tags,reason:options.reason||(death?"destroyed":"recalled")});
 
   if(death&&u.name==="奥术记录仪"){
     crystallizeInkInCircle(u,FINE_CONTINUOUS_RADIUS.recorder,{allOwners:true,source:"death"});
@@ -801,18 +841,23 @@ function widePlacementCells(owner,cell,unit=null){
     if(!left||!right)return null;
     parts.unshift(left);parts.push(right);
   }
-  return parts.every(part=>!part.well&&!part.mapItem&&(!part.ground||part.ground===unit)&&
-    (owner===1?GameBattlefieldAdapter.cellToWorld(part).x<GameWorldSpace.width/2:
-      GameBattlefieldAdapter.cellToWorld(part).x>=GameWorldSpace.width/2))?parts:null;
+  return parts.every(part=>!part.well&&!part.mapItem&&(!part.ground||part.ground===unit)&&summonHalfEligible(owner,part))?parts:null;
+}
+
+function summonHalfEligible(owner,cell){
+  const center=GameBattlefieldAdapter.cellToWorld(cell);
+  const inHalf=owner===1?center.x<GameWorldSpace.width/2:center.x>=GameWorldSpace.width/2;
+  if(inHalf)return true;
+  if(!GameRoleSkillAugmentationSystem?.active(B,"fine-margin-annotation",owner))return false;
+  const friendlyInk=B.spatial?.paint?.sample(center)*ownerSign(owner)>.05;
+  return friendlyInk&&continuousRegionTouchesCircle("study",center,.01,owner);
 }
 
 function legalSummonCell(owner,cell,name=null){
   if(!cell||cell.ground||cell.well||cell.mapItem)return false;
   if(continuousRegionAt("spellBlock",cell))return false;
-  const center=GameBattlefieldAdapter.cellToWorld(cell);
-  const inHalf=owner===1?center.x<GameWorldSpace.width/2:center.x>=GameWorldSpace.width/2;
   const def=name&&CARD_MAP.get(name);
-  return inHalf&&(!def?.wide||!!widePlacementCells(owner,cell));
+  return summonHalfEligible(owner,cell)&&(!def?.wide||!!widePlacementCells(owner,cell));
 }
 
 function continuousFriendlyBoundary(owner,target){
@@ -943,6 +988,13 @@ function landUnit(u,target=null){
   side(u.owner).landedThisTurn=true;
   addLog(`「${u.name}」降落。`,"s");
   if(typeof playUnitAnimation==="function")playUnitAnimation(u,"land",420/B.speed);
+  const storedArea=Math.max(0,Number(u.skillStoredPaintArea)||0);
+  const landingArea=Math.max(0,Number(u.skillLandingPaintArea)||0);
+  if(storedArea+landingArea>0){
+    paintContinuousArea(u,u.owner,storedArea+landingArea,{style:"feather",seed:u.id+B.global});
+    addLog(`「${u.name}」在回航时释放了 ${(storedArea+landingArea).toFixed(1)}U² 储存墨迹。`,u.owner===1?"p":"e");
+  }
+  u.skillStoredPaintArea=0;u.skillLandingPaintArea=0;u.skillStoresFlightPaint=false;
   triggerLanding(u);
   return true;
 }

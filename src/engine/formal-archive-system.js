@@ -32,7 +32,7 @@
     const existing=profile.runArchive.find(row=>row.id===run.id);
     if(existing)return existing;
     const record={
-      id:run.id,seed:Number(run.seed)>>>0,role:run.role,protocol:run.protocol,outcome:run.outcome||"defeat",
+      id:run.id,seed:Number(run.seed)>>>0,role:run.role,protocol:run.protocol,skillAugmentId:run.skillAugmentId||null,outcome:run.outcome||"defeat",
       endingId:run.endingId||null,observationMode:run.observationMode||"standard",observationDepth:run.observationDepth||"surface",
       challengeDepth:Math.max(0,Math.min(10,Number(run.challengeDepth)||0)),battleCount:run.battleHistory?.length||0,
       eventCount:run.eventsCompleted||0,currency:Math.max(0,Number(run.currency)||0),research:Math.max(0,Number(run.research)||0),

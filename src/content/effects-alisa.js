@@ -47,9 +47,11 @@
 
   register("string-puppet",{
     enemyEntered({unit,enemy,event,api}){
-      if(api.distance(unit,enemy)>1.15)return;
+      const behavior=unit.skillTrapBehavior||{damage:1,range:1.15,pulls:false};
+      if(api.distance(unit,enemy)>behavior.range)return;
       unit.revealed=true;
-      api.damage(enemy,1,unit);
+      api.damage(enemy,behavior.damage,unit);
+      if(behavior.pulls&&!enemy.dead)api.moveToward(enemy,unit,1,{forcedOwner:unit.owner});
       if(!enemy.dead)api.applyStatus(enemy,"alisa.bound",{negativeOwner:unit.owner});
       api.notifyControl(unit.owner,enemy,"trap",unit);
       event.stopMovement=true;
@@ -231,7 +233,9 @@
       const neutralCells=api.cellsInRadius(target,3)
         .filter(cell=>cell.owner===0&&api.canSummonToken(cell));
       api.fillNeutralCircle(owner,target,3);
-      neutralCells.forEach(cell=>api.summonStringPuppet(owner,cell));
+      const summoned=neutralCells.reduce((count,cell)=>
+        count+Number(Boolean(api.summonStringPuppet(owner,cell,{reportSummon:false}))),0);
+      if(summoned)api.log(`绿鳞迷宫布置了 ${summoned} 个「提线假人」。`,owner===1?"p":"e");
     }
   });
 })(window);

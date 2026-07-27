@@ -23,8 +23,7 @@
 
   function applyBattleStart(battle,{log=()=>{}}={}){
     if(!battle?.isTraceBoss)return false;
-    battle.enemy.cap+=4;
-    battle.enemy.ink=Math.min(battle.enemy.cap,battle.enemy.ink+4);
+    global.GameBattleOpeningResourceSystem.grant(battle.enemy,4);
     battle.units.filter(unit=>!unit.dead&&unit.owner===2).forEach(unit=>unit.shield++);
     log("深层追溯：第二周目预案已载入。敌方墨水与上限提高 2，初始书灵额外获得 1 层护盾。","b");
     return true;

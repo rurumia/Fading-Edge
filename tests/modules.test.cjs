@@ -11,6 +11,9 @@ function load(relativePath) {
 }
 
 load("src/engine/effect-registry.js");
+load("src/engine/role-skill-augmentation-system.js");
+load("src/battlefield/world-space.js");
+load("src/battlefield/geometry.js");
 load("src/engine/archive-system.js");
 load("src/engine/archive-target-snapshot.js");
 load("src/engine/archive-cast-system.js");
@@ -31,14 +34,17 @@ load("src/content/character-20735.js");
 load("src/content/effects-20735.js");
 load("src/content/character-alisa.js");
 load("src/content/effects-alisa.js");
+load("src/ai/area-purge-targeting.js");
 load("src/ai/strategy-registry.js");
 load("src/ai/strategy-sina.js");
 load("src/ai/strategy-fine.js");
 load("src/ai/strategy-20735.js");
 load("src/ai/strategy-alisa.js");
+load("src/ai/strategy-planner.js");
 load("src/ai/frenzy-planner.js");
 load("src/engine/turn-engine.js");
 load("src/ui/run-loadout-view.js");
+load("src/ui/territory-progress-view.js");
 
 global.window=global;
 load("src/engine/opponent-ai.js");
@@ -50,6 +56,38 @@ test("enemy archive cadence leaves alternating turns for normal intents", () => 
   assert.equal(GameOpponentIntentRules.shouldEnemyArchive(7),false);
 });
 
+test("all role calibrations alter their signature skill instead of generic combat stats", () => {
+  const system=GameRoleSkillAugmentationSystem;
+  const definitions=["sina","fine","20735","alisa"].flatMap(role=>system.definitions(role));
+  assert.equal(definitions.length,12);
+  assert.ok(definitions.every(item=>item.description&&item.role&&item.unlockLevel>=1));
+  assert.ok(definitions.every(item=>!/(攻击力|开局墨水|最大耐久)[+＋]/.test(item.description)));
+  assert.equal(system.skillCooldown({skillAugmentId:"alisa-twin-stage"},"alisa",1),2);
+  assert.equal(system.overclockCost(3),5);
+  assert.deepEqual(system.alisaTrapBehavior({skillAugmentId:"alisa-barbed-thread"},{owner:1,skillPuppet:true}),{
+    damage:1,range:1.15,pulls:true
+  });
+});
+
+test("20735 overclock archive waits two turns unless its matching boss relic is active",()=>{
+  const system=GameRoleSkillAugmentationSystem;
+  const battle={skillAugmentId:"20735-overclock-bypass",skillArtifact:null};
+  assert.equal(system.overclockCooldown(battle,1),2);
+  const side={owner:1,overclockArchiveUsed:false,overclockArchiveCd:0};
+  assert.equal(system.overclockReady(battle,side),true);
+  assert.equal(system.beginOverclockCooldown(battle,side),2);
+  assert.equal(system.overclockReady(battle,side),false);
+  side.overclockArchiveUsed=false;
+  assert.equal(system.tickOverclockCooldown(side),1);
+  assert.equal(system.overclockReady(battle,side),false);
+  assert.equal(system.tickOverclockCooldown(side),0);
+  assert.equal(system.overclockReady(battle,side),true);
+  battle.skillArtifact={id:"parallel-archive-core",level:1};
+  assert.equal(system.overclockCooldown(battle,1),1);
+  battle.skillAugmentId="20735-validation-return";
+  assert.equal(system.overclockCooldown(battle,1),2);
+});
+
 test("every playable role owns an independent enemy AI strategy", () => {
   assert.deepEqual(GameAIStrategyRegistry.ids().sort(),["20735","alisa","fine","sina"]);
   const context={flyingOwn:0,groundedOwn:3,phase:.2,hasOwn:()=>false};
@@ -59,6 +97,122 @@ test("every playable role owns an independent enemy AI strategy", () => {
     def,context:{...context,crystalArea:0,enemyUnits:[]}
   });
   assert.ok(sinaScore[0]>fineScore[0]);
+});
+
+test("enemy card ranking combines base tier with tactical synergy and actual impact", () => {
+  const strategy={cardScore:({def})=>def.name==="rigid"?[9,-6,-8]:[8,8,-6]};
+  const context={};
+  const rigid={d:{name:"rigid",cost:8},inst:{},play:{meaningful:true,score:[1,2]}};
+  const tactical={d:{name:"tactical",cost:6},inst:{},play:{meaningful:true,score:[1,10]}};
+  const rigidScore=GameAIStrategyPlanner.cardDecisionScore(strategy,rigid,context);
+  const tacticalScore=GameAIStrategyPlanner.cardDecisionScore(strategy,tactical,context);
+  assert.ok(tacticalScore[0]>rigidScore[0]);
+});
+
+test("area purge targeting prefers the band with the best territory swing", () => {
+  const oldProfiles=global.GameSpatialEffectProfiles;
+  const oldAdapter=global.GameBattlefieldAdapter;
+  try{
+    global.GameSpatialEffectProfiles={geometry:(name,target)=>({
+      kind:"rect",center:{x:target.c,y:1},width:2,height:10
+    })};
+    global.GameBattlefieldAdapter={cellToWorld:cell=>({x:cell.c,y:cell.r})};
+    const cells=[];
+    for(let c=0;c<9;c++)for(let r=0;r<3;r++)cells.push({c,r,owner:0});
+    cells.filter(cell=>Math.abs(cell.c-2)<=1).forEach((cell,index)=>cell.owner=index<7?2:1);
+    cells.filter(cell=>Math.abs(cell.c-6)<=1).forEach((cell,index)=>cell.owner=index<5?2:0);
+    const dense=GameAreaPurgeTargeting.evaluate(1,{c:2,r:1},{cells,units:[]});
+    const sparse=GameAreaPurgeTargeting.evaluate(1,{c:6,r:1},{cells,units:[]});
+    assert.equal(dense.enemyInkRemoved,7);
+    assert.equal(dense.friendlyInkRemoved,2);
+    assert.equal(dense.projectedAreaDeltaGain,5);
+    assert.ok(dense.score>sparse.score);
+  }finally{
+    global.GameSpatialEffectProfiles=oldProfiles;
+    global.GameBattlefieldAdapter=oldAdapter;
+  }
+});
+
+test("area purge targeting rejects enemy density that costs more friendly territory", () => {
+  const oldProfiles=global.GameSpatialEffectProfiles;
+  const oldAdapter=global.GameBattlefieldAdapter;
+  try{
+    global.GameSpatialEffectProfiles={geometry:(name,target)=>({
+      kind:"rect",center:{x:target.c,y:1},width:2,height:10
+    })};
+    global.GameBattlefieldAdapter={cellToWorld:cell=>({x:cell.c,y:cell.r})};
+    const cells=[];
+    for(let c=0;c<9;c++)for(let r=0;r<4;r++)cells.push({c,r,owner:0});
+    cells.filter(cell=>Math.abs(cell.c-2)<=1).forEach((cell,index)=>cell.owner=index<8?2:1);
+    cells.filter(cell=>Math.abs(cell.c-6)<=1).forEach((cell,index)=>cell.owner=index<7?2:0);
+    const mixed=GameAreaPurgeTargeting.evaluate(1,{c:2,r:1},{cells,units:[]});
+    const clean=GameAreaPurgeTargeting.evaluate(1,{c:6,r:1},{cells,units:[]});
+    assert.equal(mixed.projectedAreaDeltaGain,4);
+    assert.equal(clean.projectedAreaDeltaGain,7);
+    assert.ok(clean.score>mixed.score);
+  }finally{
+    global.GameSpatialEffectProfiles=oldProfiles;
+    global.GameBattlefieldAdapter=oldAdapter;
+  }
+});
+
+test("enemy 20735 area purge can target the player half and reads continuous ink", () => {
+  const oldProfiles=global.GameSpatialEffectProfiles;
+  const oldAdapter=global.GameBattlefieldAdapter;
+  try{
+    global.GameSpatialEffectProfiles={geometry:(name,target)=>({
+      kind:"rect",center:{x:target.c,y:15},width:10,height:30
+    })};
+    global.GameBattlefieldAdapter={cellToWorld:cell=>({x:cell.c,y:cell.r})};
+    const cells=[];
+    for(let c=0;c<=60;c++)cells.push({c,r:15,owner:0,well:null,spellBlocked:false});
+    const candidates=GameAreaPurgeTargeting.candidateCells(cells,2);
+    assert.ok(candidates.some(cell=>cell.c===10));
+    const paintField={sample:point=>point.x>=5&&point.x<=15?1:point.x>=25&&point.x<=35?-1:0};
+    const playerBand=GameAreaPurgeTargeting.evaluate(2,{c:10,r:15},{cells,units:[],paintField});
+    const ownBand=GameAreaPurgeTargeting.evaluate(2,{c:30,r:15},{cells,units:[],paintField});
+    assert.ok(playerBand.enemyInkRemoved>250);
+    assert.equal(playerBand.friendlyInkRemoved,0);
+    assert.ok(playerBand.score>ownBand.score);
+    const strategy=GameAIStrategyRegistry.get("20735");
+    assert.doesNotThrow(()=>strategy.targetScore({
+      def:{name:"区域净化协议"},target:{c:10,r:15},play:{purgeMetrics:playerBand},context:{owner:2}
+    }));
+  }finally{
+    global.GameSpatialEffectProfiles=oldProfiles;
+    global.GameBattlefieldAdapter=oldAdapter;
+  }
+});
+
+test("shared summon placement avoids lethal pressure while rewarding wells and future paint", () => {
+  const strategy={targetScore:()=>[0]};
+  const def={target:"summon",type:"资源书灵",stats:{hp:3,paint:1}};
+  const play={meaningful:true,score:[1,8],territory:4,waste:0};
+  const context={
+    owner:2,contestedWells:[{cell:{r:0,c:4}}],distanceToEnemy:target=>target.c===4?5:2,
+    distanceToFriendly:()=>2,distanceToWells:target=>target.c===4?0:6,
+    threatAt:target=>target.c===4?0:8
+  };
+  const safe={r:0,c:4,owner:2},exposed={r:0,c:8,owner:0};
+  const safeScore=GameAIStrategyPlanner.targetDecisionScore(strategy,def,safe,play,context);
+  const exposedScore=GameAIStrategyPlanner.targetDecisionScore(strategy,def,exposed,play,context);
+  assert.ok(safeScore[0]>exposedScore[0]);
+});
+
+test("intent execution preflights ink and modular discard costs", () => {
+  const source={id:1},discard={id:2,priority:9,order:1};
+  const side={ink:3,hand:[source,discard],discard:[]};
+  const def={name:"test",cost:4,target:"none"};
+  const previous=global.discardRuleForCard;
+  global.discardRuleForCard=()=>null;
+  assert.equal(GameAIStrategyPlanner.executionDetails(side,source,def,null).reason,"墨水不足");
+  side.ink=6;
+  global.discardRuleForCard=()=>({count:1,reason:"test",allowProtected:false,allowArchived:false});
+  assert.equal(GameAIStrategyPlanner.executionDetails(side,source,def,null).executable,true);
+  discard.protected=true;
+  assert.equal(GameAIStrategyPlanner.executionDetails(side,source,def,null).reason,"无法支付弃牌成本");
+  if(previous===undefined)delete global.discardRuleForCard;
+  else global.discardRuleForCard=previous;
 });
 
 test("frenzy obeys configured play priority instead of tactical score", () => {
@@ -74,6 +228,47 @@ test("frenzy sacrifice keeps protected cards and removes lowest configured prior
   const protectedCard={id:1,priority:9,order:3,protected:true};
   const cards=[{id:2,priority:1,order:0},{id:3,priority:8,order:1},{id:4,priority:8,order:2},protectedCard];
   assert.deepEqual(GameFrenzyPlanner.sacrificeCandidates(cards).map(card=>card.id),[4,3,2]);
+});
+
+test("frenzy archive spends near-full ink on a playable card instead", () => {
+  const archived={id:1,priority:0,order:0};
+  const playable={id:2,priority:1,order:0};
+  const details={
+    archivePlan:{instance:archived,def:{cost:10}},playablePlan:{inst:playable},
+    ink:18,cap:20,pendingSkillArchives:0
+  };
+  assert.equal(GameFrenzyPlanner.shouldUseArchive(details),false);
+});
+
+test("frenzy archive stores an unaffordable priority card while ink is low", () => {
+  const archived={id:1,priority:0,order:0};
+  const playable={id:2,priority:1,order:0};
+  const details={
+    archivePlan:{instance:archived,def:{cost:10}},playablePlan:{inst:playable},
+    ink:4,cap:20,pendingSkillArchives:0
+  };
+  assert.equal(GameFrenzyPlanner.shouldUseArchive(details),true);
+});
+
+test("frenzy archive breaks an unplayable hand but never builds a second pending skill archive", () => {
+  const archivePlan={instance:{id:1,priority:0,order:0},def:{cost:10}};
+  assert.equal(GameFrenzyPlanner.shouldUseArchive({
+    archivePlan,playablePlan:null,ink:4,cap:20,pendingSkillArchives:0
+  }),true);
+  assert.equal(GameFrenzyPlanner.shouldUseArchive({
+    archivePlan,playablePlan:null,ink:18,cap:20,pendingSkillArchives:0
+  }),false);
+  assert.equal(GameFrenzyPlanner.shouldUseArchive({
+    archivePlan,playablePlan:null,ink:4,cap:20,pendingSkillArchives:1
+  }),false);
+});
+
+test("frenzy archive does not replace an affordable strict-priority play", () => {
+  const first={id:1,priority:0,order:0};
+  assert.equal(GameFrenzyPlanner.shouldUseArchive({
+    archivePlan:{instance:first,def:{cost:4}},playablePlan:{inst:first},
+    ink:4,cap:20,pendingSkillArchives:0
+  }),false);
 });
 
 test("disorder storm keeps complete envelopes apart and resolves flying units in stable order", () => {
@@ -101,6 +296,16 @@ test("run loadout preview keeps the first three relics in acquisition order", ()
   assert.equal(preview[1].owned.level,2);
   assert.ok(GameRunLoadoutView.RUN_SCREEN_IDS.includes("battle"));
   assert.ok(GameRunLoadoutView.RUN_SCREEN_IDS.includes("summaryScreen"));
+});
+
+test("territory progress keeps exact segment ratios and readable labels at empty edges", () => {
+  const state=GameTerritoryProgressView.model({player:450,neutral:900,enemy:450});
+  assert.deepEqual(state.labels,{player:"25.0%",neutral:"50.0%",enemy:"25.0%"});
+  assert.equal(state.percentages.player+state.percentages.neutral+state.percentages.enemy,100);
+  const empty=GameTerritoryProgressView.model({player:0,neutral:1800,enemy:0});
+  assert.deepEqual(empty.labels,{player:"0.0%",neutral:"100.0%",enemy:"0.0%"});
+  assert.ok(empty.labelPositions.player<empty.labelPositions.neutral);
+  assert.ok(empty.labelPositions.neutral<empty.labelPositions.enemy);
 });
 
 test("temporary map items scale from one to three with territory disparity", () => {
@@ -174,12 +379,59 @@ test("lethal combat outranks an unclaimed temporary item task", () => {
   assert.equal(decision.itemDominant,false);
 });
 
-test("relic mechanism registry exposes exactly twenty-five data-driven hooks", () => {
-  assert.equal(GameRelicMechanismSystem.HOOKS.length,25);
-  assert.equal(new Set(GameRelicMechanismSystem.HOOKS).size,25);
-  for(const id of ["battleStart","eventResolved","shopPurchase","temporaryItemCap","temporaryItemOpeningSpawn","settlement"]){
+test("relic mechanism registry exposes all forty-one data-driven hooks", () => {
+  assert.equal(GameRelicMechanismSystem.HOOKS.length,41);
+  assert.equal(new Set(GameRelicMechanismSystem.HOOKS).size,41);
+  for(const id of ["battleStart","eventResolved","shopPurchase","temporaryItemCap","temporaryItemOpeningSpawn","settlement","unitStatsResolved"]){
     assert.ok(GameRelicMechanismSystem.HOOKS.includes(id));
   }
+});
+
+test("relic transactions preview without gameplay mutation and commit only once", () => {
+  const state={relicRuntime:{version:2,counters:{},transactions:{},diagnostics:[],logs:[]},currency:10};
+  const hooks=GameRelicMechanismSystem.compile([{id:"once-source",hooks:{
+    eventResolved:{operation:"add",value:4,once:"observation",observationKey:"current"}
+  }}]);
+  const before=JSON.stringify(state);
+  const draft=GameRelicMechanismSystem.preview(state,hooks,"eventResolved",{
+    transactionId:"event-1",initialValue:2,context:{observation:"current"}
+  });
+  const checked=GameRelicMechanismSystem.validate(state,draft);
+  assert.equal(draft.value,6);
+  assert.equal(JSON.stringify(state),before);
+  let applications=0;
+  const first=GameRelicMechanismSystem.commit(state,checked,preview=>{
+    applications++;
+    state.currency+=preview.value;
+    return {currency:state.currency};
+  });
+  const second=GameRelicMechanismSystem.commit(state,checked,()=>{applications++;return false;});
+  assert.deepEqual(second,first);
+  assert.equal(applications,1);
+  assert.equal(state.currency,16);
+
+  const repeated=GameRelicMechanismSystem.preview(state,hooks,"eventResolved",{
+    transactionId:"event-2",initialValue:2,context:{observation:"current"}
+  });
+  assert.equal(repeated.entries.length,0);
+  assert.equal(repeated.value,2);
+});
+
+test("relic transaction chain caps and numeric operations are deterministic", () => {
+  const state={relicRuntime:{version:2,counters:{},transactions:{},diagnostics:[],logs:[]}};
+  const hooks=GameRelicMechanismSystem.compile([
+    {id:"add",acquiredAt:4,hooks:{cardCostResolved:{operation:"add",value:3}}},
+    {id:"set",acquiredAt:3,hooks:{cardCostResolved:{operation:"set",value:4}}},
+    {id:"multiply",acquiredAt:2,hooks:{cardCostResolved:{operation:"multiply",value:2}}},
+    {id:"maximum",acquiredAt:1,hooks:{cardCostResolved:{operation:"max",value:12}}},
+    {id:"minimum",acquiredAt:0,hooks:{cardCostResolved:{operation:"min",value:10}}}
+  ]);
+  assert.equal(GameRelicMechanismSystem.applyNumber(hooks,"cardCostResolved",99),12);
+  const draft=GameRelicMechanismSystem.preview(state,hooks,"cardCostResolved",{
+    transactionId:"chain-overflow",initialValue:1,chainDepth:9,chainCap:8
+  });
+  assert.equal(GameRelicMechanismSystem.validate(state,draft).reason,"chain-cap");
+  assert.equal(Object.keys(state.relicRuntime.transactions).length,0);
 });
 
 test("relic hooks raise the temporary item cap and place a fixed beast item on the enemy half", () => {
@@ -376,6 +628,23 @@ test("Alisa string puppet damages, binds, and stops an entering enemy", () => {
   assert.equal(event.stopMovement,true);
   assert.deepEqual(calls.map(call=>call[0]),["damage","status","control"]);
   assert.equal(calls[1][2],"alisa.bound");
+});
+
+test("Alisa barbed skill puppet pulls an entering survivor before binding", () => {
+  const puppet={id:1,owner:1,skillPuppet:true,skillTrapBehavior:{damage:1,range:1.15,pulls:true}};
+  const enemy={id:2,owner:2,dead:false};
+  const event={stopMovement:false},calls=[];
+  const api={
+    distance:()=>1,
+    damage:(...args)=>calls.push(["damage",...args]),
+    moveToward:(...args)=>calls.push(["move",...args]),
+    applyStatus:(...args)=>calls.push(["status",...args]),
+    notifyControl:(...args)=>calls.push(["control",...args])
+  };
+  GameEffectRegistry.invoke("alisa.string-puppet","enemyEntered",{unit:puppet,enemy,event,api});
+  assert.deepEqual(calls.map(call=>call[0]),["damage","move","status","control"]);
+  assert.deepEqual(calls[1].slice(1),[enemy,puppet,1,{forcedOwner:1}]);
+  assert.equal(event.stopMovement,true);
 });
 
 test("Alisa resource spirits follow every documented production and leaving hook", () => {
@@ -629,15 +898,17 @@ test("Alisa puppet curse applies toy status and reports one control event", () =
 test("Alisa green scale maze only fills originally neutral cells", () => {
   const neutral = {owner: 0, ground: null, well: null};
   const friendly = {owner: 1, ground: null, well: null};
-  const puppets = [];
+  const puppets = [],logs=[];
   const api = {
     cellsInRadius: () => [neutral, friendly],
     canSummonToken: () => true,
     fillNeutralCircle: () => { neutral.owner = 1; },
-    summonStringPuppet: (_owner, cell) => puppets.push(cell)
+    summonStringPuppet: (_owner, cell, options) => {puppets.push({cell,options});return {}},
+    log: (message,type) => logs.push({message,type})
   };
   GameEffectRegistry.invoke("alisa.green-scale-maze", "play", {owner: 1, target: {}, api});
-  assert.deepEqual(puppets, [neutral]);
+  assert.deepEqual(puppets, [{cell:neutral,options:{reportSummon:false}}]);
+  assert.deepEqual(logs,[{message:"绿鳞迷宫布置了 1 个「提线假人」。",type:"p"}]);
 });
 
 test("skill archive moves a card into the independent zone and preserves its target", () => {

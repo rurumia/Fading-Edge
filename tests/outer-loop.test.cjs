@@ -2,21 +2,39 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {existsSync}=require("node:fs");
 
+require("../src/engine/role-skill-augmentation-system.js");
+require("../src/content/artifact-catalog-v031.js");
+require("../src/content/run-node-content-v032.js");
 require("../src/content/outer-loop-content.js");
+require("../src/content/room-interaction-content-v033.js");
 require("../src/content/tower-foundation-content.js");
 require("../src/content/trace-content.js");
 require("../src/content/self-proof-content.js");
 require("../src/content/narrative-knowledge-content.js");
 require("../src/engine/narrative-knowledge-system.js");
+require("../src/engine/room-interaction-system.js");
 require("../src/engine/tower-foundation-system.js");
 require("../src/engine/trace-evidence-system.js");
+require("../src/engine/battle-opening-resource-system.js");
 require("../src/engine/trace-boss-system.js");
 require("../src/engine/self-proof-system.js");
 require("../src/engine/elit-boss-system.js");
 require("../src/engine/observation-challenge-system.js");
 require("../src/engine/enemy-enhancement-system.js");
+require("../src/engine/boss-challenge-enhancement-system.js");
 require("../src/engine/relic-mechanism-system.js");
+require("../src/engine/battle-relic-bridge.js");
+require("../src/engine/artifact-pool-system.js");
+require("../src/engine/run-node-system.js");
+require("../src/engine/interfloor-reward-system.js");
+require("../src/engine/shop-inventory-system.js");
+require("../src/engine/event-artifact-offer-system.js");
 require("../src/engine/outer-progression-system.js");
+require("../src/engine/relic-v032-runtime.js");
+require("../src/engine/relic-v033-runtime.js");
+require("../src/engine/run-settlement-score-system.js");
+require("../src/engine/developer-resource-system.js");
+require("../src/engine/run-route-generator.js");
 require("../src/engine/run-route-system.js");
 require("../src/engine/presentation-settings-system.js");
 require("../src/engine/intent-preview-system.js");
@@ -29,6 +47,27 @@ require("../src/engine/save-system.js");
 
 const roles = ["sina", "fine", "20735", "alisa"];
 const system = global.GameOuterLoopSystem;
+
+function claimAnchorReward(run){
+  if(run.phase!=="anchor")return false;
+  const artifactId=run.anchorReward?.candidates?.[0];
+  assert.ok(artifactId,"anchor reward must expose at least one candidate");
+  assert.equal(global.GameInterfloorRewardSystem.claim(run,artifactId),true);
+  return true;
+}
+
+function resolveRouteUtilityNode(run,node){
+  if(node.type==="event")return system.completeEvent(run,{choice:0});
+  if(node.type==="shop")return system.completeShop(run);
+  if(node.type==="rest")return system.completeRest(run,{choice:"currency"});
+  if(node.type==="cache"){
+    const choice=global.GameRunNodeSystem.cacheChoices(run,node).find(item=>item.kind==="currency")||
+      global.GameRunNodeSystem.cacheChoices(run,node)[0];
+    return system.completeCache(run,choice.id);
+  }
+  if(node.type==="commission")return system.completeCommission(run);
+  return false;
+}
 
 test("a new profile exposes names only and no setting facts", () => {
   const profile = system.createProfile(roles);
@@ -43,6 +82,40 @@ test("a new profile exposes names only and no setting facts", () => {
   assert.match(roomText, /艾丽特/);
   assert.doesNotMatch(roomText, /\belit\b/i);
   assert.doesNotMatch(roomText, /汐露砥|第三脑|防御主管|三周目|创世引擎/);
+});
+
+test("developer resource grants are validated, role-scoped, and additive",()=>{
+  const profile=system.createProfile(roles);
+  const result=global.GameDeveloperResourceSystem.grant(profile,{
+    role:"alisa",anchors:"120.9",memories:3,research:4,fragments:5
+  });
+  assert.equal(result.applied,true);
+  assert.deepEqual(result.grants,{anchors:120,memories:3,research:4,fragments:5});
+  assert.equal(profile.resources.anchors,120);
+  assert.equal(profile.anchors,120);
+  assert.equal(profile.memories.alisa,3);
+  assert.equal(profile.memories.fine,0);
+  assert.equal(profile.resources.research,4);
+  assert.equal(profile.resources.fragments,5);
+  assert.equal(global.GameDeveloperResourceSystem.grant(profile,{role:"missing",memories:1}),null);
+  assert.equal(global.GameDeveloperResourceSystem.amount(-10),0);
+});
+
+test("aether refinery unlocks role skill calibrations in order and a run locks one snapshot", () => {
+  const augments=global.GameRoleSkillAugmentationSystem;
+  const profile=system.createProfile(roles);
+  const sina=augments.definitions("sina");
+  assert.deepEqual(augments.options(profile,"sina").map(item=>item.id),[null,...sina.map(item=>item.id)]);
+  assert.equal(augments.select(profile,"sina",sina[0].id),false);
+
+  profile.facilities.aetherRefinery=1;
+  assert.equal(augments.select(profile,"sina",sina[0].id),true);
+  assert.equal(augments.select(profile,"sina",sina[1].id),false);
+  const run=system.createRun({role:"sina",seed:341,mode:"route",skillAugmentId:augments.selected(profile,"sina")});
+  profile.facilities.aetherRefinery=3;
+  assert.equal(augments.select(profile,"sina",sina[2].id),true);
+  assert.equal(run.skillAugmentId,sina[0].id);
+  assert.equal(system.normalizeRun(JSON.parse(JSON.stringify(run)),roles).skillAugmentId,sina[0].id);
 });
 
 test("knowledge facts unlock only from their completed evidence nodes", () => {
@@ -174,6 +247,34 @@ test("a failed battle ends the run without allowing a different opponent after l
   assert.equal(run.battleHistory.length, 1);
 });
 
+test("abandoning from route or battle preserves progress and enters normal settlement", () => {
+  const routeRun=system.createRun({role:"alisa",seed:812,mode:"route"});
+  routeRun.phase="route";
+  routeRun.currency=73;
+  routeRun.artifacts=[{id:"sealed-ink-vial",level:1}];
+  assert.equal(system.abandonRun(routeRun),true);
+  assert.equal(routeRun.phase,"summary");
+  assert.equal(routeRun.outcome,"abandoned");
+  assert.equal(routeRun.currency,73);
+  assert.equal(routeRun.artifacts.length,1);
+  assert.equal(system.abandonRun(routeRun),false);
+
+  const battleRun=system.createRun({role:"fine",seed:813,mode:"route"});
+  battleRun.phase="opponent";
+  const opponent=system.availableOpponents(battleRun,roles)[0];
+  assert.equal(system.lockOpponent(battleRun,opponent,roles),true);
+  assert.equal(system.abandonRun(battleRun,{playerArea:321.5,enemyArea:210,neutralArea:1268.5,actions:17}),true);
+  assert.equal(battleRun.outcome,"abandoned");
+  assert.equal(battleRun.battleHistory.length,1);
+  assert.equal(battleRun.battleHistory[0].abandoned,true);
+  assert.equal(battleRun.battleHistory[0].playerArea,321.5);
+  const profile=system.createProfile(roles);
+  const settlement=system.applySettlement(battleRun,profile);
+  assert.ok(settlement?.applied);
+  assert.equal(profile.stats.runs,1);
+  assert.equal(profile.stats.defeats,0);
+});
+
 test("settlement is idempotent and the first cycle can repair the ink workshop", () => {
   const profile = system.createProfile(roles);
   const run = system.createRun({role: "fine", seed: 8});
@@ -190,6 +291,34 @@ test("settlement is idempotent and the first cycle can repair the ink workshop",
   assert.equal(system.handleFacility(run, profile), true);
   assert.equal(profile.facilities.inkWorkshop, 1);
   assert.ok(profile.unlockedProtocols.includes(system.UNLOCKED_PROTOCOL));
+});
+
+test("run settlement scoring caps base anchors at two hundred and depth ten doubles them to four hundred",()=>{
+  const route=global.GameRunRouteSystem.generate(9090);
+  route.history=route.columns.map((column,index)=>({
+    nodeId:column.nodes[0].id,type:["battle","event","shop","rest","cache","commission","emergency","elite","boss"][index%9],won:true
+  }));
+  const run={
+    mode:"route",route,outcome:"victory",challengeDepth:10,currency:200,eventsCompleted:5,
+    initialDeckSnapshot:[],deck:[],artifacts:Array.from({length:10},(_,index)=>({id:`relic-${index}`,level:3})),
+    battleHistory:Array.from({length:9},(_,index)=>({
+      won:true,boss:index>=7,midBoss:index===7,finalBoss:index===8,elite:index===5,emergency:index===3,playerArea:1000
+    }))
+  };
+  const result=global.GameRunSettlementScoreSystem.score(run);
+  assert.equal(result.rawScore,200);
+  assert.equal(result.baseAnchors,200);
+  assert.equal(result.difficultyMultiplier,2);
+  assert.equal(result.maxAnchors,400);
+  assert.equal(result.anchorGain,400);
+  assert.equal(result.metrics.playerArea,9000);
+  assert.equal(result.components.reduce((total,item)=>total+item.cap,0),200);
+
+  const interrupted=global.GameRunSettlementScoreSystem.score({
+    mode:"minimal",outcome:"defeat",challengeDepth:4,currency:25,artifacts:[],battleHistory:[{won:false,playerArea:420}]
+  });
+  assert.ok(interrupted.anchorGain>0&&interrupted.anchorGain<280);
+  assert.equal(interrupted.memoryGain,1);
 });
 
 test("return scheduling forces at most one main and one character entry", () => {
@@ -217,7 +346,12 @@ test("route generation is deterministic and every branch reaches a boss", () => 
     assert.deepEqual(second, first);
     const validation = global.GameRunRouteSystem.validate(first);
     assert.equal(validation.valid, true, `invalid route seed ${seed}: ${validation.issues.join(",")}`);
-    assert.equal(validation.paths, 64);
+    assert.equal(validation.schemaVersion, 2);
+    assert.ok(validation.paths > 0);
+    assert.ok(Object.keys(validation.battleCounts).every(count => Number(count) >= 7 && Number(count) <= 9));
+    assert.equal(first.columns.length, 17);
+    assert.equal(first.floors.length, 3);
+    assert.equal(first.columns.flatMap(column => column.nodes).filter(node => node.type === "boss").length, 2);
   }
 });
 
@@ -231,13 +365,42 @@ test("route nodes lock per column and survive normalization", () => {
   assert.equal(route.history.length, 1);
   const restored = global.GameRunRouteSystem.normalize(JSON.parse(JSON.stringify(route)), 0);
   assert.deepEqual(restored, route);
-  assert.equal(global.GameRunRouteSystem.availableNodes(restored).length, 2);
+  assert.ok(global.GameRunRouteSystem.availableNodes(restored).length >= 2);
+  assert.ok(global.GameRunRouteSystem.availableNodes(restored).length <= 4);
+});
+
+test("legacy route schema v1 remains playable without regeneration", () => {
+  const legacy = {
+    schemaVersion: 1,
+    seed: 17,
+    currentColumnIndex: 1,
+    completedNodeIds: ["old-battle"],
+    history: [{nodeId: "old-battle", type: "battle", act: 1}],
+    columns: [
+      {id: "old-0", act: 1, nodes: [{id: "old-battle", type: "battle", act: 1, title: "旧检验"}]},
+      {id: "old-1", act: 1, nodes: [{id: "old-event", type: "event", act: 1, title: "旧事件"}]}
+    ]
+  };
+  const restored = global.GameRunRouteSystem.normalize(JSON.parse(JSON.stringify(legacy)), 999);
+  assert.equal(restored.schemaVersion, 1);
+  assert.equal(restored.seed, 17);
+  assert.deepEqual(restored.completedNodeIds, ["old-battle"]);
+  assert.deepEqual(restored.history, legacy.history);
+  assert.equal(global.GameRunRouteSystem.availableNodes(restored)[0].id, "old-event");
+  assert.equal(global.GameRunRouteSystem.nodeVisibility(restored, "old-event", {revealDistance: 1}), "full");
 });
 
 test("a full route advances each node type through the outer loop state machine", () => {
   const run = system.createRun({role: "alisa", seed: 99, mode: "route"});
+  assert.equal(run.phase,"anchor");
+  claimAnchorReward(run);
   assert.equal(run.phase, "route");
+  let sawMidBoss = false;
   while (run.phase !== "summary") {
+    if(run.phase==="anchor"){
+      claimAnchorReward(run);
+      continue;
+    }
     assert.equal(run.phase, "route");
     const choices = global.GameRunRouteSystem.availableNodes(run.route);
     const node = choices.find(candidate => candidate.type === "battle") || choices[0];
@@ -246,19 +409,21 @@ test("a full route advances each node type through the outer loop state machine"
       const opponent = system.availableOpponents(run, roles)[0];
       assert.equal(system.lockOpponent(run, opponent, roles), true);
       assert.equal(system.completeBattle(run, true), true);
-      if (node.type !== "boss") assert.equal(system.completeReward(run), true);
-    } else if (node.type === "event") {
-      assert.equal(system.completeEvent(run, {choice: 0}), true);
-    } else if (node.type === "shop") {
-      assert.equal(system.completeShop(run), true);
-    } else if (node.type === "rest") {
-      assert.equal(system.completeRest(run, {choice: "currency"}), true);
-    }
+      if (node.bossKind === "mid") sawMidBoss = true;
+      if (!node.finalBoss) {
+        assert.equal(run.phase, "reward");
+        assert.equal(system.completeReward(run), true);
+      }
+    } else assert.ok(resolveRouteUtilityNode(run,node),node.type);
   }
   assert.equal(run.outcome, "victory");
   assert.equal(run.route.currentColumnIndex, run.route.columns.length);
   assert.equal(run.route.history.at(-1).type, "boss");
-  assert.ok(run.battleHistory.length >= 6 && run.battleHistory.length <= 7);
+  assert.equal(sawMidBoss, true);
+  assert.equal(run.battleHistory.filter(item => item.boss).length, 2);
+  assert.equal(run.battleHistory.filter(item => item.midBoss).length, 1);
+  assert.equal(run.battleHistory.filter(item => item.finalBoss).length, 1);
+  assert.ok(run.battleHistory.length >= 7 && run.battleHistory.length <= 9);
 });
 
 test("schema v1 runs migrate without being converted to the route format", () => {
@@ -277,13 +442,13 @@ test("schema v1 runs migrate without being converted to the route format", () =>
     eventsCompleted: 0
   };
   const migrated = system.normalizeRun(legacy, roles);
-  assert.equal(migrated.schemaVersion, 8);
+  assert.equal(migrated.schemaVersion, 12);
   assert.equal(migrated.mode, "minimal");
   assert.equal(migrated.route, null);
   assert.equal(migrated.phase, "event");
 });
 
-test("v0.3.0 content meets event, artifact, chapter, protocol, memory, proof, and room minimums", () => {
+test("v0.3.4 enables forty-four versioned artifact definitions with complete level rules", () => {
   const content = global.GameOuterLoopContent;
   assert.equal(content.genericEvents.length, 40);
   for (const role of roles) {
@@ -292,9 +457,19 @@ test("v0.3.0 content meets event, artifact, chapter, protocol, memory, proof, an
     assert.equal(content.memories.filter(item => item.role === role).length, 8);
     assert.equal(content.proofs.filter(item => item.role === role).length, 3);
   }
-  assert.equal(content.artifacts.length, 31);
-  assert.equal(new Set(content.artifacts.map(item => item.id)).size, 31);
+  assert.equal(content.artifacts.length, 44);
+  assert.equal(new Set(content.artifacts.map(item => item.id)).size, 44);
+  assert.equal(content.artifacts.filter(item => item.enabled).length, 44);
+  assert.equal(content.artifacts.filter(item => !item.enabled).length, 0);
   assert.ok(content.artifacts.every(item => item.unique && item.price >= 0));
+  assert.ok(content.artifacts.every(item => ["普通", "罕见", "塔心"].includes(item.rarity)));
+  assert.ok(content.artifacts.every(item => Array.isArray(item.tags) && item.primaryMechanic && Number.isFinite(item.powerBudget)));
+  assert.ok(content.artifacts.every(item => [3,4].includes(item.artifactRulesVersion) && item.art));
+  assert.ok(content.artifacts.every(item => item.maxLevel === 1 || item.levelDescriptions.length === 3));
+  assert.ok(GameArtifactCatalogV031.newArtifacts.every(item => Object.keys(content.artifactFor(item.id).hooks).length > 0));
+  assert.ok(content.artifacts.every(item => existsSync(item.art.asset || item.art.sheet)));
+  assert.equal(content.artifacts.filter(item => item.sourceRecord === "旧藏").length, 16);
+  assert.ok(content.artifacts.every(item => item.rarity !== "旧藏"));
   assert.equal(content.rooms.length, 5);
   assert.ok(content.rooms.every(room => room.stages.length === 4));
   assert.equal(content.rooms.find(item => item.id === "fine").organization, "第三脑组织汐露砥");
@@ -304,6 +479,145 @@ test("v0.3.0 content meets event, artifact, chapter, protocol, memory, proof, an
   assert.ok(content.towerDialogues.every(item => item.condition?.minRuns >= 1 && item.evidence && item.knowledgeBoundary));
   assert.equal(global.GameTowerFoundationContent.chapters.length,7);
   assert.ok(global.GameTowerFoundationContent.chapters.every((chapter,index)=>chapter.order===index+1&&chapter.asset&&chapter.checkpoint));
+});
+
+test("v0.3.3 triune astrolabe offers one calibration after three node types",()=>{
+  const run=system.createRun({role:"alisa",seed:933,mode:"route"});
+  run.artifacts=[{id:"triune-astrolabe",level:1,acquiredAt:0}];
+  assert.equal(GameRelicV033Runtime.afterRouteNode(run,{floor:1,type:"battle"}),false);
+  assert.equal(GameRelicV033Runtime.afterRouteNode(run,{floor:1,type:"event"}),false);
+  const offer=GameRelicV033Runtime.afterRouteNode(run,{floor:1,type:"rest"});
+  assert.equal(offer.options.length,3);
+  assert.ok(GameRelicV033Runtime.chooseCalibration(run,"attack"));
+  const effects=GameRelicV033Runtime.prepareBattle(run,{primedInk:2});
+  assert.equal(effects.relicInitialAttack,.1);
+  assert.equal(run.relicCalibrationQueue,null);
+  const restored=GameRelicV033Runtime.prepareBattle(run,{primedInk:0});
+  assert.equal(restored.relicInitialAttack,.1);
+  assert.equal(restored.primedInk,2);
+});
+
+test("v0.3.3 frenzy calibration discounts strict-priority cards without changing order",()=>{
+  const definition=GameOuterLoopContent.artifactFor("silent-calibration-ring");
+  const hooks=GameRelicMechanismSystem.compile([{id:definition.id,level:3,hooks:definition.hooks}]);
+  const battle={global:8,frenzyStart:1,round:4,player:{owner:1,role:"20735"},units:[],outerEffects:{relicHooks:hooks}};
+  const side={owner:1};
+  assert.equal(GameRelicV033Runtime.cardCost(battle,side,{},null,3),2);
+  GameRelicV033Runtime.handle(battle,"cardPlayed",{owner:1,frenzy:true,cardTags:["协议"]});
+  assert.equal(GameRelicV033Runtime.cardCost(battle,side,{},null,3),2.5);
+});
+
+test("v0.3.3 relic attack runtime preserves one-decimal modifiers and policy diversity",()=>{
+  const hooks=GameRelicMechanismSystem.compile([{id:"broken-string-baton",level:3,hooks:GameOuterLoopContent.artifactFor("broken-string-baton").hooks}]);
+  const units=[
+    {id:1,owner:1,dead:false,actionLogic:"expand",relicAttackModifiers:{}},
+    {id:2,owner:1,dead:false,actionLogic:"resource",relicAttackModifiers:{}},
+    {id:3,owner:1,dead:false,actionLogic:"resource",relicAttackModifiers:{test:{value:.1}}}
+  ];
+  const battle={round:1,units,outerEffects:{relicHooks:hooks}};
+  assert.equal(GameRelicV033Runtime.modifierTotal(battle,units[0]),.3);
+  assert.equal(GameRelicV033Runtime.modifierTotal(battle,units[2]),.2);
+});
+
+test("v0.3.1 artifact pools are deterministic, allow upgrades, and exclude maxed relics", () => {
+  const pool = global.GameArtifactPoolSystem;
+  const runA = system.createRun({role: "alisa", seed: 4071, mode: "route"});
+  const runB = system.createRun({role: "alisa", seed: 4071, mode: "route"});
+  const hasLivePower = definition => pool.hasAnyTag(definition, pool.COMBAT_GUARANTEE);
+  const startA = pool.startingArtifacts(runA);
+  const startB = pool.startingArtifacts(runB);
+  assert.deepEqual(startA.map(item => item.id), startB.map(item => item.id));
+  assert.equal(startA.length, 3);
+  assert.ok(startA.filter(hasLivePower).length >= 2);
+
+  for (let seed = 0; seed < 250; seed++) {
+    const run = system.createRun({role: roles[seed % roles.length], seed, mode: "route"});
+    const elite = pool.eliteArtifact(run);
+    assert.ok(elite && elite.enabled && hasLivePower(elite));
+    assert.notEqual(elite.poolGroup, "remembrance");
+    const shop = pool.shopArtifacts(run);
+    assert.equal(shop.length, 2);
+    assert.ok(shop.some(hasLivePower));
+    assert.ok(shop.every(item => item.enabled && item.poolGroup !== "remembrance"));
+    assert.notEqual(shop[0].primaryMechanic, shop[1].primaryMechanic);
+  }
+
+  runA.artifacts = [{id: startA[0].id, level: 1}];
+  const candidates = pool.candidates(runA, {source: "event", count: 40, salt: "held-exclusion"});
+  assert.ok(candidates.some(item => item.id === startA[0].id));
+  runA.artifacts[0].level=startA[0].maxLevel;
+  const maxedCandidates=pool.candidates(runA,{source:"event",count:40,salt:"maxed-exclusion"});
+  assert.ok(maxedCandidates.every(item=>item.id!==startA[0].id));
+  assert.ok(candidates.every(item => item.enabled && item.poolGroup !== "remembrance"));
+});
+
+test("role skill relics enter only the matching mid-boss pool after refinery level four", () => {
+  const pool=global.GameArtifactPoolSystem;
+  const augments=global.GameRoleSkillAugmentationSystem;
+  for(const role of roles){
+    const run=system.createRun({role,seed:7340+roles.indexOf(role),mode:"route"});
+    run.facilityLevels.aetherRefinery=3;
+    assert.equal(pool.candidates(run,{source:"boss",count:44}).some(item=>item.skillRole),false);
+    run.facilityLevels.aetherRefinery=4;
+    const expected=augments.artifactId(role);
+    assert.equal(pool.midBossArtifacts(run)[0].id,expected);
+    run.artifacts=[{id:expected,level:3}];
+    assert.equal(pool.midBossArtifacts(run).some(item=>item.id===expected),false);
+  }
+});
+
+test("duplicate artifact acquisition upgrades once per copy and stops at max level",()=>{
+  const run=system.createRun({role:"alisa",seed:4072});
+  const definition=global.GameOuterLoopContent.artifacts.find(item=>item.enabled&&item.maxLevel===3);
+  assert.ok(definition);
+  assert.equal(global.GameOuterProgressionSystem.addArtifact(run,definition.id),true);
+  assert.equal(run.artifacts.find(item=>item.id===definition.id).level,1);
+  assert.equal(global.GameOuterProgressionSystem.addArtifact(run,definition.id),true);
+  assert.equal(run.artifacts.find(item=>item.id===definition.id).level,2);
+  assert.equal(global.GameOuterProgressionSystem.addArtifact(run,definition.id),true);
+  assert.equal(run.artifacts.find(item=>item.id===definition.id).level,3);
+  assert.equal(global.GameOuterProgressionSystem.addArtifact(run,definition.id),false);
+  assert.equal(global.GameOuterProgressionSystem.canAddArtifact(run,definition.id),false);
+  assert.equal(run.artifacts.filter(item=>item.id===definition.id).length,1);
+});
+
+test("interfloor relic rewards can be declined without changing inventory or currency",()=>{
+  const run=system.createRun({role:"fine",seed:4073,mode:"route"});
+  const key=run.anchorReward.key,currency=run.currency;
+  assert.equal(global.GameInterfloorRewardSystem.decline(run),true);
+  assert.equal(run.phase,"route");
+  assert.equal(run.currency,currency);
+  assert.equal(run.artifacts.length,0);
+  assert.equal(run.anchorRewardHistory.at(-1).key,key);
+  assert.equal(run.anchorRewardHistory.at(-1).declined,true);
+  assert.equal(run.anchorRewardHistory.at(-1).artifactId,null);
+  assert.equal(global.GameInterfloorRewardSystem.decline(run),false);
+});
+
+test("elite relic rewards stay pending until claimed or declined and survive save normalization",()=>{
+  const run=system.createRun({role:"alisa",seed:4074});
+  run.phase="reward";
+  run.battleIndex=1;
+  run.battleHistory=[{won:true,elite:true,index:0,opponentId:"fine"}];
+  const reward=global.GameOuterProgressionSystem.prepareEliteArtifact(run);
+  assert.equal(reward.status,"pending");
+  assert.equal(run.artifacts.some(item=>item.id===reward.artifactId),false);
+  assert.equal(global.GameOuterProgressionSystem.resolveReward(run),false);
+  const restored=system.normalizeRun(JSON.parse(JSON.stringify(run)),roles);
+  assert.equal(global.GameOuterProgressionSystem.hasPendingEliteArtifact(restored),true);
+  assert.ok(global.GameOuterProgressionSystem.claimEliteArtifact(restored,reward.key));
+  assert.equal(restored.artifacts.some(item=>item.id===reward.artifactId),true);
+  assert.equal(global.GameOuterProgressionSystem.claimEliteArtifact(restored,reward.key),false);
+
+  const declined=system.createRun({role:"fine",seed:4075});
+  declined.phase="reward";
+  declined.battleIndex=1;
+  declined.battleHistory=[{won:true,elite:true,index:0,opponentId:"alisa"}];
+  const declinedReward=global.GameOuterProgressionSystem.prepareEliteArtifact(declined);
+  assert.ok(global.GameOuterProgressionSystem.declineEliteArtifact(declined,declinedReward.key));
+  assert.equal(declined.artifacts.length,0);
+  assert.equal(global.GameOuterProgressionSystem.hasPendingEliteArtifact(declined),false);
+  assert.equal(global.GameOuterProgressionSystem.declineEliteArtifact(declined,declinedReward.key),false);
 });
 
 test("trace chapters expose sourced evidence and require player-reviewed conclusions", () => {
@@ -379,10 +693,18 @@ test("second-cycle protocol applies deterministic setup and every-third-enemy-tu
   assert.deepEqual(battle.units.map(item=>item.shield),[1,2]);
 });
 
-test("the first eight v0.2.7 anchor relics compile as single-level gameplay hooks", () => {
+test("every opening ink grant atomically raises current ink and cap by the same amount",()=>{
+  const side={ink:40,cap:40};
+  assert.deepEqual(global.GameBattleOpeningResourceSystem.grantWhole(side,3),{ink:6,cap:6});
+  assert.deepEqual(side,{ink:46,cap:46,openingInkCapBonus:6});
+  assert.deepEqual(global.GameBattleOpeningResourceSystem.grant(side,2),{ink:2,cap:2});
+  assert.deepEqual(side,{ink:48,cap:48,openingInkCapBonus:8});
+});
+
+test("the first eight v0.2.7 anchor relics expose three gameplay levels", () => {
   const relics=global.GameOuterLoopContent.artifacts.filter(item=>item.v027);
   assert.equal(relics.length,8);
-  assert.ok(relics.every(item=>item.maxLevel===1&&item.art.asset.endsWith(`${item.id}.png`)));
+  assert.ok(relics.every(item=>item.maxLevel===3&&item.levelDescriptions.length===3&&item.art.asset.endsWith(`${item.id}.png`)));
   const compiled=global.GameRelicMechanismSystem.compile(relics.map(item=>({id:item.id,hooks:item.hooks})));
   assert.equal(global.GameRelicMechanismSystem.applyNumber(compiled,"temporaryItemCap",3),5);
   assert.equal(global.GameRelicMechanismSystem.applyNumber(compiled,"temporaryItemSchedule",3),2);
@@ -391,20 +713,108 @@ test("the first eight v0.2.7 anchor relics compile as single-level gameplay hook
   assert.equal(global.GameRelicMechanismSystem.entries(compiled,"battleStart").length,1);
   assert.equal(global.GameRelicMechanismSystem.entries(compiled,"temporaryItemOpeningSpawn").at(0).typeId,"ink-bottle");
   assert.equal(global.GameRelicMechanismSystem.entries(compiled,"temporaryItemPool").at(0).fixedTypeId,"copier");
-  assert.equal(global.GameRelicMechanismSystem.entries(compiled,"temporaryItemClaim",{phase:"begin",owner:1}).at(0).min,2);
+  assert.equal(global.GameRelicMechanismSystem.levelValue(global.GameRelicMechanismSystem.entries(compiled,"temporaryItemClaim",{phase:"begin",owner:1}).at(0),"min"),2);
   assert.equal(global.GameRelicMechanismSystem.entries(compiled,"temporaryItemPlacement",{odd:true}).at(0).half,"disadvantaged");
 });
 
-test("v0.2.8 adds seven single-level anchor relics across route, economy, battle, and settlement hooks",()=>{
+test("v0.2.8 adds seven three-level anchor relics across route, economy, battle, and settlement hooks",()=>{
   const relics=global.GameOuterLoopContent.artifacts.filter(item=>item.v028);
   assert.equal(relics.length,7);
-  assert.ok(relics.every(item=>item.maxLevel===1&&item.art.asset.endsWith(`${item.id}.png`)));
+  assert.ok(relics.every(item=>item.maxLevel===3&&item.levelDescriptions.length===3&&item.art.asset.endsWith(`${item.id}.png`)));
   const compiled=global.GameRelicMechanismSystem.compile(relics.map(item=>({id:item.id,hooks:item.hooks})));
   assert.equal(global.GameRelicMechanismSystem.applyNumber(compiled,"battleSetup",0),2);
   assert.equal(global.GameRelicMechanismSystem.applyNumber(compiled,"turnStart",0,{owner:1,ownerTurn:4}),-2);
-  assert.equal(global.GameRelicMechanismSystem.applyNumber(compiled,"eventResolved",0,{forfeitCard:true,first:true}),1);
+  const ticket=global.GameRelicMechanismSystem.entries(compiled,"eventResolved",{forfeitCard:true,first:true}).at(0);
+  assert.equal(global.GameRelicMechanismSystem.levelValue(ticket,"currency"),12);
+  assert.equal(ticket.fragment,1);
   assert.equal(global.GameRelicMechanismSystem.applyNumber(compiled,"restResolved",0,{removedCard:false,first:true}),15);
   assert.equal(global.GameRelicMechanismSystem.applyNumber(compiled,"settlement",0,{outcome:"victory",eventsAtLeast3:true}),1);
+});
+
+test("v0.3.2 relic runtime consumes primed ink and applies unchanged-deck opening ink",()=>{
+  const run=system.createRun({role:"alisa",seed:281});
+  run.deck=["A","B"];
+  run.initialDeckSnapshot=["A","B"];
+  run.artifacts=[
+    {id:"tea-warmth-aftertime",level:2,acquiredAt:0},
+    {id:"unsigned-plinth",level:3,acquiredAt:1}
+  ];
+  assert.equal(global.GameRelicV032Runtime.afterRest(run,{removedCard:false,first:true}),2);
+  const effects=global.GameRelicV032Runtime.prepareBattle(run,global.GameOuterProgressionSystem.combinedEffects(run));
+  assert.equal(effects.primedInk,2);
+  assert.equal(effects.deckUnchanged,true);
+  assert.equal(run.relicPrimedInk,0);
+  const battle={seed:281,isBoss:false,isElite:false,player:{ink:0,cap:30},outerEffects:effects};
+  const applied=global.GameRelicV032Runtime.applyBattleStart(battle,{gainInk:(side,amount)=>side.ink+=amount});
+  assert.deepEqual(applied.map(item=>item.ink),[2,4]);
+  assert.equal(battle.player.ink,12);
+  assert.equal(battle.player.cap,42);
+});
+
+test("cold-start pick revokes on turn four, then five, and never at level three",()=>{
+  for(const [level,revokeTurn] of [[1,4],[2,5],[3,0]]){
+    const run=system.createRun({role:"alisa",seed:290+level});
+    run.artifacts=[{id:"cold-start-pick",level,acquiredAt:0}];
+    const battle={seed:run.seed,player:{cap:20,ink:20,relicTemporaryCap:4},outerEffects:global.GameOuterProgressionSystem.combinedEffects(run)};
+    for(let turn=1;turn<=5;turn++)global.GameRelicV032Runtime.applyTurnStart(battle,1,turn);
+    assert.equal(battle.player.cap,revokeTurn?16:20);
+    assert.equal(battle.player.ink,revokeTurn?16:20);
+    assert.equal(battle.player.relicTemporaryCap,revokeTurn?0:4);
+  }
+});
+
+test("reverse price tag level three discounts the shop relic and the next calibration",()=>{
+  const run=system.createRun({role:"fine",seed:301});
+  run.phase="shop";
+  run.currency=300;
+  run.artifacts=[
+    {id:"reverse-price-tag",level:3,acquiredAt:0},
+    {id:"cold-start-pick",level:1,acquiredAt:1}
+  ];
+  const stock=global.GameOuterProgressionSystem.buildShopStock(run,["A","B","C","D"]);
+  const offer=stock.artifacts[0];
+  assert.equal(offer.baseCost-offer.cost,30);
+  assert.ok(global.GameOuterProgressionSystem.buyShopItem(run,offer));
+  assert.equal(run.pendingArtifactUpgradeDiscount,10);
+  const upgraded=global.GameOuterProgressionSystem.upgradeArtifact(run,"cold-start-pick");
+  assert.equal(upgraded.cost,55);
+  assert.equal(run.pendingArtifactUpgradeDiscount,0);
+});
+
+test("unchanged-deck skip reward composes once with the recycling voucher",()=>{
+  const run=system.createRun({role:"alisa",seed:311});
+  run.phase="reward";
+  run.currency=0;
+  run.battleIndex=1;
+  run.deck=["A"];
+  run.initialDeckSnapshot=["A"];
+  run.artifacts=[
+    {id:"black-iron-recycling-voucher",level:1,acquiredAt:0},
+    {id:"unsigned-plinth",level:1,acquiredAt:1}
+  ];
+  run.battleHistory=[{boss:false,elite:false,midBoss:false}];
+  assert.ok(global.GameOuterProgressionSystem.resolveReward(run));
+  assert.equal(run.currency,38);
+});
+
+test("level-three misaligned star nail reveals two columns and adds one legal branch",()=>{
+  const run=system.createRun({role:"alisa",seed:321,mode:"route"});
+  claimAnchorReward(run);
+  run.artifacts=[{id:"misaligned-star-nail",level:3,acquiredAt:0}];
+  const route=run.route;
+  route.currentColumnIndex=2;
+  const node=route.columns[2].nodes.find(item=>item.type==="elite")||route.columns[2].nodes[0];
+  route.selectedNodeId=node.id;
+  route.history=[
+    {nodeId:route.columns[0].nodes[0].id,type:"battle",act:1,floor:1},
+    {nodeId:route.columns[1].nodes[0].id,type:"event",act:1,floor:1}
+  ];
+  const edgeCount=route.edges.length;
+  assert.ok(system.completeRouteNode(run,{won:true}));
+  const futureIds=route.columns.slice(3,5).flatMap(column=>column.nodes.map(item=>item.id));
+  assert.ok(futureIds.every(id=>route.relicRevealedNodeIds.includes(id)));
+  assert.equal(route.edges.length,edgeCount+1);
+  assert.ok(route.edges.at(-1).id.startsWith("edge-relic-"));
 });
 
 test("all v0.2.8 generated runtime artwork exists",()=>{
@@ -482,7 +892,9 @@ test("depth ten applies all public battle modifiers without reading hidden card 
   const battle={challengeDepth:10,enemy:{ink:4,cap:10},player:{ink:4,cap:10},settlementLimit:90,units:[{owner:2,dead:false,shield:0,hp:3,maxHp:3}]};
   const result=global.GameObservationChallengeSystem.applyBattleStart(battle);
   assert.equal(result.rules.length,10);
-  assert.deepEqual(battle.enemy,{ink:8,cap:12});
+  assert.equal(battle.enemy.ink,8);
+  assert.equal(battle.enemy.cap,16);
+  assert.equal(battle.enemy.openingInkCapBonus,4);
   assert.deepEqual(battle.player,{ink:4,cap:8});
   assert.equal(battle.units[0].shield,1);
   assert.equal(battle.units[0].hp,4);
@@ -501,7 +913,25 @@ test("elite enhancement protocols expose the exact effect they apply",()=>{
   const battle={isElite:true,enemy:{ink:4,cap:10},units:[{owner:2,dead:false,shield:0,hp:3,maxHp:3}]};
   assert.ok(global.GameEnemyEnhancementSystem.applyBattleStart(battle,protocol));
   assert.equal(battle.enemyEnhancement.effectText,protocol.effectText);
+  assert.equal(battle.enemy.cap,10+(protocol.effect.cap||0)+(protocol.effect.ink||0));
   assert.ok(battle.enemy.ink!==4||battle.enemy.cap!==10||battle.units[0].shield||battle.units[0].hp!==3);
+});
+
+test("difficulty six bosses receive one stable random enhancement with exact public effects",()=>{
+  const run=system.createRun({role:"20735",mode:"route",seed:714,challengeDepth:6});
+  const bossNode=run.route.columns.flatMap(column=>column.nodes).find(node=>node.type==="boss");
+  const first=global.GameBossChallengeEnhancementSystem.context(run,true,bossNode);
+  const repeated=global.GameBossChallengeEnhancementSystem.context(run,true,bossNode);
+  assert.equal(global.GameBossChallengeEnhancementSystem.ENHANCEMENTS.length,6);
+  assert.deepEqual(first,repeated);
+  assert.ok(first.name&&first.effectText);
+  assert.equal(global.GameBossChallengeEnhancementSystem.context({...run,challengeDepth:5},true,bossNode),null);
+  const battle={isBoss:true,enemy:{ink:10,cap:30},player:{ink:10,cap:30},settlementLimit:90,
+    units:[{owner:2,dead:false,shield:0,hp:3,maxHp:3,attack:1,paint:1}]};
+  const before=JSON.stringify(battle);
+  const applied=global.GameBossChallengeEnhancementSystem.applyBattleStart(battle,first);
+  assert.equal(applied.effectText,first.effectText);
+  assert.notEqual(JSON.stringify(battle),before);
 });
 
 test("every event has two executable choices with an explicit cost", () => {
@@ -542,9 +972,56 @@ test("an invalid event mechanism source does not partially commit its costs or r
   assert.equal(run.resolvedEventKeys.length,0);
 });
 
+test("the standingless ticket pays currency once per floor and fragments once per observation",()=>{
+  const run=system.createRun({role:"alisa",seed:54});
+  run.phase="event";
+  run.currency=30;
+  assert.ok(global.GameOuterProgressionSystem.addArtifact(run,"standingless-ticket-stub"));
+  const choice={cost:{forfeitCard:true},effect:{}};
+  assert.ok(global.GameOuterProgressionSystem.applyEventChoice(run,{id:"forfeit-a"},choice,{deckLength:()=>5}));
+  assert.equal(run.currency,42);
+  assert.equal(run.fragments,1);
+  assert.ok(global.GameOuterProgressionSystem.applyEventChoice(run,{id:"forfeit-b"},choice,{deckLength:()=>5}));
+  assert.equal(run.currency,42);
+  assert.equal(run.fragments,1);
+});
+
+test("paid event artifact offers upgrade duplicates until max level and remain atomic",()=>{
+  const run=system.createRun({role:"fine",seed:55});
+  run.phase="event";
+  run.currency=400;
+  const event={id:"paid-artifact"},choice={cost:{currency:10},effect:{artifact:true}};
+  const offer=global.GameEventArtifactOfferSystem.ensure(run,event,0,choice);
+  assert.equal(offer.items.length,3);
+  assert.ok(offer.items.every(item=>item.price>=48&&item.price<=96));
+  const selected=offer.items[0];
+  const before=run.currency;
+  assert.ok(global.GameOuterProgressionSystem.applyEventChoice(run,event,choice,{
+    deckLength:()=>5,artifactId:selected.artifactId,currencyCost:selected.price
+  }));
+  assert.equal(run.currency,before-selected.price);
+  assert.ok(run.artifacts.some(item=>item.id===selected.artifactId));
+
+  const definition=global.GameOuterLoopContent.artifactFor(selected.artifactId);
+  for(let level=2;level<=definition.maxLevel;level++){
+    const duplicateEvent={id:`paid-artifact-duplicate-${level}`},beforeDuplicate=run.currency;
+    assert.equal(global.GameOuterProgressionSystem.applyEventChoice(run,duplicateEvent,choice,{
+      deckLength:()=>5,artifactId:selected.artifactId,currencyCost:selected.price
+    }),true);
+    assert.equal(run.currency,beforeDuplicate-selected.price);
+    assert.equal(run.artifacts.find(item=>item.id===selected.artifactId).level,level);
+  }
+  const maxedEvent={id:"paid-artifact-maxed"},currency=run.currency,resolved=run.resolvedEventKeys.length;
+  assert.equal(global.GameOuterProgressionSystem.applyEventChoice(run,maxedEvent,choice,{
+    deckLength:()=>5,artifactId:selected.artifactId,currencyCost:selected.price
+  }),false);
+  assert.equal(run.currency,currency);
+  assert.equal(run.resolvedEventKeys.length,resolved);
+});
+
 test("legacy workshop profiles migrate to the aether refinery without losing anchors", () => {
   const profile = system.normalizeProfile({anchors: 93, facilities: {inkWorkshop: 1}}, roles);
-  assert.equal(profile.schemaVersion, 8);
+  assert.equal(profile.schemaVersion, 12);
   assert.equal(profile.resources.anchors, 93);
   assert.equal(profile.anchors, 93);
   assert.equal(profile.facilities.aetherRefinery, 1);
@@ -589,6 +1066,26 @@ test("room environments advance through four stable stages", () => {
   assert.equal(progression.roomStage(profile, "alisa"), 4);
   profile.memories.alisa = 99;
   assert.equal(progression.roomStage(profile, "alisa"), 4);
+});
+
+test("v0.3.3 room CG interactions cover five rooms and persist by visitor and stage", () => {
+  assert.equal(GameRoomInteractionContent.rooms.length,5);
+  GameRoomInteractionContent.rooms.forEach(room=>{
+    assert.equal(room.hotspots.length,3);
+    assert.equal(Object.keys(room.responses).length,5);
+    room.hotspots.forEach(item=>assert.equal(item.stages.length,4));
+  });
+  const profile=GameOuterLoopSystem.createProfile(["sina","20735","alisa","fine"]);
+  const first=GameRoomInteractionSystem.inspect(profile,{roomId:"20735",hotspotId:"maintenance-console",visitor:"alisa",stage:1});
+  const repeated=GameRoomInteractionSystem.inspect(profile,{roomId:"20735",hotspotId:"maintenance-console",visitor:"alisa",stage:1});
+  const later=GameRoomInteractionSystem.inspect(profile,{roomId:"20735",hotspotId:"maintenance-console",visitor:"alisa",stage:3});
+  assert.equal(first.firstTime,true);
+  assert.equal(repeated.firstTime,false);
+  assert.equal(later.firstTime,true);
+  assert.equal(profile.roomInteractions.length,2);
+  const migrated=GameOuterLoopSystem.normalizeProfile(profile,["sina","20735","alisa","fine"]);
+  assert.equal(migrated.schemaVersion,12);
+  assert.equal(migrated.roomInteractions.length,2);
 });
 
 test("reward, shop purchase, and event resolution are idempotent", () => {
@@ -703,9 +1200,10 @@ test("four chapter bosses publish independent role rules and never replace trace
   }
   assert.equal(bosses.context({currentOpponentId:"sina",selfProof:{finalTrial:true},observationDepth:"surface"},true),null);
   assert.equal(bosses.context({currentOpponentId:"sina",selfProof:{finalTrial:false},observationDepth:"trace"},true),null);
-  const battle={enemy:{ink:10},units:[{owner:2,dead:false,permanentMove:0,shield:0,maxHp:3,hp:3}]};
+  const battle={enemy:{ink:10,cap:10},units:[{owner:2,dead:false,permanentMove:0,shield:0,maxHp:3,hp:3}]};
   bosses.applyBattleStart(battle,bosses.forRole("20735"));
   assert.equal(battle.enemy.ink,16);
+  assert.equal(battle.enemy.cap,16);
 });
 
 test("formal archive records complete run snapshots, challenges, and achievements idempotently",()=>{
@@ -729,18 +1227,19 @@ test("formal archive records complete run snapshots, challenges, and achievement
   assert.equal(archive.restoreEventRecord(profile,["event-a","event-b"]),null);
 });
 
-test("v0.3.0 save manager migrates v2 slots without dropping profile data",()=>{
+test("v0.3.1 save manager migrates v2 slots without dropping profile data",()=>{
   const values=new Map(),storage={getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)};
   values.set("v3-save.1",JSON.stringify({saveVersion:2,savedAt:"rc",profile:system.createProfile(roles),run:null}));
   const loaded=global.GameSaveSystem.createManager({storage,prefix:"v3-save"}).load(1);
   assert.equal(loaded.saveVersion,3);
   assert.equal(loaded.migratedFrom,2);
-  assert.equal(loaded.profile.schemaVersion,8);
+  assert.equal(loaded.profile.schemaVersion,12);
 });
 
 test("event, shop, and rest route nodes each return to the route map", () => {
   for (const type of ["event", "shop", "rest"]) {
     const run = system.createRun({role: "fine", seed: 314, mode: "route"});
+    claimAnchorReward(run);
     const columnIndex = run.route.columns.findIndex(column => column.nodes.some(node => node.type === type));
     run.route.currentColumnIndex = columnIndex;
     const node = run.route.columns[columnIndex].nodes.find(candidate => candidate.type === type);
@@ -756,19 +1255,23 @@ test("event, shop, and rest route nodes each return to the route map", () => {
 
 test("route opponent rotation uses every role before repeating and avoids immediate repeats", () => {
   const run = system.createRun({role: "sina", seed: 2718, mode: "route"});
+  claimAnchorReward(run);
   const selected = [];
-  for (let battle = 0; battle < 6; battle++) {
-    const columnIndex = run.route.columns.findIndex((column, index) => index >= run.route.currentColumnIndex &&
-      column.nodes.some(node => ["battle", "elite", "boss"].includes(node.type)));
-    run.route.currentColumnIndex = columnIndex;
-    run.phase = "route";
-    const node = run.route.columns[columnIndex].nodes.find(candidate => ["battle", "elite", "boss"].includes(candidate.type));
-    system.selectRouteNode(run, node.id);
-    const opponent = system.availableOpponents(run, roles)[0];
-    selected.push(opponent);
-    system.lockOpponent(run, opponent, roles);
-    system.completeBattle(run, true);
-    if (node.type !== "boss") system.completeReward(run);
+  while (selected.length < 6 && run.phase !== "summary") {
+    if(run.phase==="anchor"){
+      claimAnchorReward(run);
+      continue;
+    }
+    const choices = global.GameRunRouteSystem.availableNodes(run.route);
+    const node = choices.find(candidate => ["battle", "elite", "boss"].includes(candidate.type)) || choices[0];
+    assert.equal(system.selectRouteNode(run, node.id), true);
+    if (["battle", "elite", "boss"].includes(node.type)) {
+      const opponent = system.availableOpponents(run, roles)[0];
+      selected.push(opponent);
+      assert.equal(system.lockOpponent(run, opponent, roles), true);
+      assert.equal(system.completeBattle(run, true), true);
+      if (!node.finalBoss) assert.equal(system.completeReward(run), true);
+    } else assert.ok(resolveRouteUtilityNode(run,node),node.type);
   }
   assert.equal(new Set(selected.slice(0, 4)).size, 4);
   assert.ok(selected.every((opponent, index) => index === 0 || opponent !== selected[index - 1]));

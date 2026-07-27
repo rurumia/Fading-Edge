@@ -8,6 +8,11 @@ function card(role,name,cost,type,text,target="none",stats=null,keywords=[],meta
   return {...meta,role,name,cost:cost*2,type,text,target,stats,keywords:[...keywords],tags:[...(meta.tags||keywords)]};
 }
 
+const DEFAULT_SUMMON_CARD_STATS=Object.freeze({attack:0,hp:3,move:0,paint:0,ai:"avoid"});
+function resolvedCardStats(definition){
+  return definition?.stats||(definition?.target==="summon"?DEFAULT_SUMMON_CARD_STATS:null);
+}
+
 const CARDS={
 sina:[
 card("sina","小天鹅信使",2,"资源书灵","持续3回合。回合开始产出2墨水；飞行时额外+1。","summon",null,["飞行","资源"]),
@@ -74,10 +79,11 @@ CARDS.alisa.forEach((d,i)=>{
 });
 
 function cardFooter(d){
-  if(d.stats)return `<span class="card-stat"><b>攻</b> ${d.stats.attack}</span>
-    <span class="card-stat"><b>耐</b> ${d.stats.hp}</span>
-    <span class="card-stat"><b>移</b> ${d.stats.move}</span>
-    <span class="card-stat"><b>涂</b> ${d.stats.paint}</span>`;
+  const stats=resolvedCardStats(d);
+  if(stats)return `<span class="card-stat"><b>攻</b> ${stats.attack}</span>
+    <span class="card-stat"><b>耐</b> ${stats.hp}</span>
+    <span class="card-stat"><b>移</b> ${stats.move}</span>
+    <span class="card-stat"><b>涂</b> ${stats.paint}</span>`;
   if(d.keywords.length)return d.keywords.map(x=>`<span class="card-keyword">${x}</span>`).join("");
   return `<span class="card-keyword">效果</span>`;
 }
@@ -88,7 +94,9 @@ function assetUrl(path){
 
 function cardBody(d,{headExtra="",actions="",footerHtml=null,costHtml=null,roleLabel=null}={}){
   const art=d.art;
-  const artStyle=art?.sheet
+  const artStyle=art?.grid
+    ?`style="--card-art:url('${assetUrl(art.image)}');--art-size:${art.grid.columns*100}% ${art.grid.rows*100}%;--art-x:${art.grid.column*100/(art.grid.columns-1)}% ${art.grid.row*100/(art.grid.rows-1)}%"`
+    :art?.sheet
     ?`style="--card-art:url('${assetUrl(art.sheet)}');--art-size:${art.total*100}% auto;--art-x:${art.index*100/(art.total-1)}% center"`
     :art?.image
       ?`style="--card-art:url('${assetUrl(art.image)}');--art-size:cover;--art-x:${art.position||"center"}"`

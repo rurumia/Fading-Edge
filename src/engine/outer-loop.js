@@ -1,7 +1,7 @@
 (function createOuterLoopSystem(global) {
   "use strict";
 
-  const SCHEMA_VERSION = 8;
+  const SCHEMA_VERSION = 12;
   const WORKSHOP_COST = 60;
   const DEFAULT_PROTOCOL = "observer";
   const UNLOCKED_PROTOCOL = "tailwind-chart";
@@ -22,7 +22,7 @@
 
   function createProfile(roleIds) {
     const memories = Object.fromEntries(roleIds.map(id => [id, 0]));
-    return {
+    const state={
       schemaVersion: SCHEMA_VERSION,
       anchors: 0,
       resources: {anchors: 0, research: 0, fragments: 0},
@@ -36,6 +36,7 @@
         inkWorkshop: 0
       },
       ownedArtifacts: [],
+      selectedSkillAugments:Object.fromEntries(roleIds.map(id=>[id,null])),
       unlockedProtocols: allProtocolIds(),
       readDialogues: [],
       discoveredEventIds: [],
@@ -52,9 +53,11 @@
       observationSettings: {mode:"standard",depth:"surface",challengeDepth:0},
       presentationSettings: global.GamePresentationSettingsSystem?.normalize() || {},
       narrativeHistory: [],
+      roomInteractions: [],
       releaseMetrics: {battles:[],shops:[]},
       stats: {runs: 0, victories: 0, defeats: 0}
     };
+    return state;
   }
 
   function normalizeProfile(raw, roleIds) {
@@ -81,6 +84,9 @@
       memories,
       facilities,
       ownedArtifacts: unique(raw.ownedArtifacts),
+      selectedSkillAugments:global.GameRoleSkillAugmentationSystem?.normalizeSelections(
+        raw.selectedSkillAugments,roleIds,{facilities}
+      )||base.selectedSkillAugments,
       unlockedProtocols: unique([...allProtocolIds(), ...(raw.unlockedProtocols || [])]),
       readDialogues: unique(raw.readDialogues),
       discoveredEventIds: unique(raw.discoveredEventIds),
@@ -97,6 +103,7 @@
       observationSettings: {...base.observationSettings},
       presentationSettings: global.GamePresentationSettingsSystem?.normalize(raw.presentationSettings) || {...base.presentationSettings},
       narrativeHistory: (Array.isArray(raw.narrativeHistory) ? raw.narrativeHistory : []).slice(-80),
+      roomInteractions: global.GameRoomInteractionSystem?.normalize(raw.roomInteractions) || [],
       releaseMetrics: {
         battles:(Array.isArray(raw.releaseMetrics?.battles)?raw.releaseMetrics.battles:[]).slice(-120),
         shops:(Array.isArray(raw.releaseMetrics?.shops)?raw.releaseMetrics.shops:[]).slice(-60)
@@ -127,16 +134,17 @@
     profile.facilities.inkWorkshop = profile.facilities.aetherRefinery;
   }
 
-  function createRun({role, protocol = DEFAULT_PROTOCOL, deck = [], seed = Date.now(), id = null, mode = "minimal", observationMode="standard", observationDepth="surface", challengeDepth=0} = {}) {
+  function createRun({role, protocol = DEFAULT_PROTOCOL, deck = [], seed = Date.now(), id = null, mode = "minimal", observationMode="standard", observationDepth="surface", challengeDepth=0,skillAugmentId=null} = {}) {
     if (!role) throw new Error("A role is required to create a run.");
     const normalizedSeed = Number(seed) >>> 0;
     const routeMode = mode === "route" && global.GameRunRouteSystem;
-    return {
+    const state={
       schemaVersion: SCHEMA_VERSION,
       id: id || `run-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
       seed: normalizedSeed,
       role,
       protocol,
+      skillAugmentId:global.GameRoleSkillAugmentationSystem?.normalizeSelection(role,skillAugmentId)||null,
       observationMode:observationMode==="narrative"?"narrative":"standard",
       observationDepth:observationDepth==="trace"?"trace":"surface",
       challengeDepth:global.GameObservationChallengeSystem?.clampDepth(challengeDepth)||0,
@@ -154,10 +162,12 @@
       eventIds: [],
       eventChoices: [],
       resolvedEventKeys: [],
+      eventArtifactOffers: {},
       currency: 35,
       research: 0,
       fragments: 0,
       artifacts: [],
+      artifactRulesVersion: 3,
       initialDeckSnapshot:[...deck],
       mechanismSources: [],
       rewardCards: [],
@@ -167,8 +177,16 @@
       purchases: [],
       shopStock: null,
       shopServiceUsed: false,
+      shopStocks: {},
+      shopServiceState: {usedShopIds:[],totalUses:0},
       routeIntelPurchased: false,
+      routeIntelFloors: [],
       restHistory: [],
+      cacheHistory: [],
+      commissionMetrics: {},
+      anchorReward: null,
+      anchorRewardHistory: [],
+      relicRuntime: {version:2,counters:{},transactions:{},diagnostics:[],logs:[]},
       outcome: null,
       endingId:null,
       campaignStage:"foundation",
@@ -179,6 +197,8 @@
       completedDialogueIds: [],
       visitedRoomIds: []
     };
+    if(routeMode)global.GameInterfloorRewardSystem?.begin(state,{kind:"start",floor:0,nextFloor:1});
+    return state;
   }
 
   function normalizeRun(raw, roleIds) {
@@ -187,8 +207,14 @@
     const mode = raw.mode === "route" && global.GameRunRouteSystem ? "route" : "minimal";
     const base = createRun({
       role:raw.role,protocol:raw.protocol,deck:raw.deck,seed:raw.seed,id:raw.id,mode,
-      observationMode:raw.observationMode,observationDepth:raw.observationDepth,challengeDepth:raw.challengeDepth
+      observationMode:raw.observationMode,observationDepth:raw.observationDepth,challengeDepth:raw.challengeDepth,
+      skillAugmentId:raw.skillAugmentId
     });
+    const normalizedRoute=mode === "route" ? global.GameRunRouteSystem.normalize(raw.route, raw.seed) : null;
+    const legacyIntelFloor=raw.routeIntelPurchased ? global.GameRunRouteSystem?.currentFloor(normalizedRoute)?.id : null;
+    const routeIntelFloors=unique(raw.routeIntelFloors).map(Number).filter(floor => floor >= 1 && floor <= 3);
+    if(legacyIntelFloor&&!routeIntelFloors.length)routeIntelFloors.push(legacyIntelFloor);
+    const artifactRulesVersion=Math.max(1,Number(raw.artifactRulesVersion)||(mode==="route"&&global.GameRunRouteSystem?.isV2(normalizedRoute)?2:1));
     return {
       ...base,
       ...raw,
@@ -197,9 +223,10 @@
       observationMode:raw.observationMode==="narrative"?"narrative":"standard",
       observationDepth:raw.observationDepth==="trace"?"trace":"surface",
       challengeDepth:global.GameObservationChallengeSystem?.clampDepth(raw.challengeDepth)||0,
+      skillAugmentId:global.GameRoleSkillAugmentationSystem?.normalizeSelection(raw.role,raw.skillAugmentId)||null,
       seed: Number(raw.seed) >>> 0,
-      route: mode === "route" ? global.GameRunRouteSystem.normalize(raw.route, raw.seed) : null,
-      battleIndex: Math.max(0, Math.min(mode === "route" ? 7 : 4, Number(raw.battleIndex) || 0)),
+      route: normalizedRoute,
+      battleIndex: Math.max(0, Math.min(mode === "route" ? 9 : 4, Number(raw.battleIndex) || 0)),
       encounteredOpponentIds: unique(raw.encounteredOpponentIds).filter(id => roleIds.includes(id)),
       opponentHistory: (Array.isArray(raw.opponentHistory) ? raw.opponentHistory : raw.battleHistory?.map(item => item.opponentId) || []).filter(id => roleIds.includes(id)),
       currentOpponentId: roleIds.includes(raw.currentOpponentId) ? raw.currentOpponentId : null,
@@ -208,22 +235,47 @@
       eventIds: unique(raw.eventIds),
       eventChoices: Array.isArray(raw.eventChoices) ? raw.eventChoices : [],
       resolvedEventKeys: unique(raw.resolvedEventKeys),
+      eventArtifactOffers:raw.eventArtifactOffers&&typeof raw.eventArtifactOffers==="object"?raw.eventArtifactOffers:{},
       currency: nonNegative(raw.currency),
       research: nonNegative(raw.research),
       fragments: nonNegative(raw.fragments),
-      artifacts: (Array.isArray(raw.artifacts) ? raw.artifacts : []).map(item => typeof item === "string" ? {id: item, level: 1} : {...item, level: Math.max(1, Math.min(3, Number(item.level) || 1))}),
+      artifacts: (Array.isArray(raw.artifacts) ? raw.artifacts : []).map((item,index) => {
+        const owned=typeof item==="string"?{id:item,level:1}:item;
+        return {...owned,level:Math.max(1,Math.min(3,Number(owned.level)||1)),acquiredAt:Math.max(0,Number(owned.acquiredAt)||index),rulesVersion:Math.max(1,Number(owned.rulesVersion)||artifactRulesVersion)};
+      }),
+      artifactRulesVersion,
       initialDeckSnapshot:Array.isArray(raw.initialDeckSnapshot)?[...raw.initialDeckSnapshot]:[...base.deck],
       mechanismSources: (Array.isArray(raw.mechanismSources) ? raw.mechanismSources : []).filter(item => item?.id && item?.hooks).map(item => ({id:item.id,level:Math.max(1,Number(item.level)||1),hooks:item.hooks})),
       facilityLevels: raw.facilityLevels && typeof raw.facilityLevels === "object" ? {...raw.facilityLevels} : {},
       rewardCards: unique(raw.rewardCards),
       rewardHistory: Array.isArray(raw.rewardHistory) ? raw.rewardHistory : [],
-      eliteArtifactHistory: Array.isArray(raw.eliteArtifactHistory) ? raw.eliteArtifactHistory : [],
-      latestEliteArtifactReward: raw.latestEliteArtifactReward && typeof raw.latestEliteArtifactReward === "object" ? raw.latestEliteArtifactReward : null,
+      eliteArtifactHistory: (Array.isArray(raw.eliteArtifactHistory) ? raw.eliteArtifactHistory : []).map(item=>({
+        ...item,
+        status:["pending","claimed","declined"].includes(item?.status)?item.status:"claimed",
+        claimed:["pending","declined"].includes(item?.status)?false:item?.claimed!==false,
+        declined:item?.status==="declined"||Boolean(item?.declined)
+      })),
+      latestEliteArtifactReward: raw.latestEliteArtifactReward && typeof raw.latestEliteArtifactReward === "object" ? {
+        ...raw.latestEliteArtifactReward,
+        status:["pending","claimed","declined"].includes(raw.latestEliteArtifactReward.status)?raw.latestEliteArtifactReward.status:"claimed",
+        claimed:["pending","declined"].includes(raw.latestEliteArtifactReward.status)?false:raw.latestEliteArtifactReward.claimed!==false,
+        declined:raw.latestEliteArtifactReward.status==="declined"||Boolean(raw.latestEliteArtifactReward.declined)
+      } : null,
       purchases: Array.isArray(raw.purchases) ? raw.purchases : [],
       shopStock: raw.shopStock && typeof raw.shopStock === "object" ? raw.shopStock : null,
       shopServiceUsed: Boolean(raw.shopServiceUsed),
+      shopStocks:raw.shopStocks&&typeof raw.shopStocks==="object"?raw.shopStocks:{},
+      shopServiceState:raw.shopServiceState&&typeof raw.shopServiceState==="object"?{
+        usedShopIds:unique(raw.shopServiceState.usedShopIds),totalUses:nonNegative(raw.shopServiceState.totalUses)
+      }:{usedShopIds:raw.shopServiceUsed?["legacy"]:[],totalUses:raw.shopServiceUsed?1:0},
       routeIntelPurchased: Boolean(raw.routeIntelPurchased),
+      routeIntelFloors,
       restHistory: Array.isArray(raw.restHistory) ? raw.restHistory : [],
+      cacheHistory:Array.isArray(raw.cacheHistory)?raw.cacheHistory:[],
+      commissionMetrics:raw.commissionMetrics&&typeof raw.commissionMetrics==="object"?{...raw.commissionMetrics}:{},
+      anchorReward:global.GameInterfloorRewardSystem?.normalize(raw.anchorReward)||null,
+      anchorRewardHistory:Array.isArray(raw.anchorRewardHistory)?raw.anchorRewardHistory:[],
+      relicRuntime:raw.relicRuntime&&typeof raw.relicRuntime==="object"?raw.relicRuntime:base.relicRuntime,
       endingId:global.GameSelfProofContent?.endingFor(raw.endingId)?raw.endingId:null,
       campaignStage:["foundation","trace","self-proof-preparation","self-proof","free-expedition"].includes(raw.campaignStage)?raw.campaignStage:"foundation",
       selfProof:raw.selfProof&&typeof raw.selfProof==="object"?{...base.selfProof,...raw.selfProof}:base.selfProof,
@@ -256,7 +308,11 @@
     if (state?.mode !== "route" || state.phase !== "route") return false;
     if (!global.GameRunRouteSystem.selectNode(state.route, nodeId)) return false;
     const node = currentRouteNode(state);
-    state.phase = ["battle", "elite", "boss"].includes(node.type) ? "opponent" : node.type;
+    state.phase = ["battle", "emergency", "elite", "boss"].includes(node.type) ? "opponent" : node.type;
+    const hooks=global.GameOuterProgressionSystem?.combinedEffects(state).relicHooks;
+    global.GameRelicMechanismSystem?.commitHook(state,hooks,"routeNodeEnter",{
+      transactionId:`${state.id}:node-enter:${node.id}`,context:{nodeId:node.id,nodeType:node.type,floor:node.floor,column:node.columnIndex}
+    });
     return true;
   }
 
@@ -269,11 +325,27 @@
     if(reveal&&!state.route.relicRevealActs.includes(completedNode.act)){
       const types=new Set(state.route.history.filter(item=>item.act===completedNode.act).map(item=>item.type));
       if(types.size>=Math.max(1,Number(reveal.differentTypes)||3)){
-        const nextColumn=state.route.columns[state.route.currentColumnIndex+1]||state.route.columns[state.route.currentColumnIndex];
-        const target=nextColumn?.nodes?.[0];
-        if(target&&!state.route.relicRevealedNodeIds.includes(target.id))state.route.relicRevealedNodeIds.push(target.id);
+        const revealCount=Math.max(1,Number(global.GameRelicMechanismSystem?.levelValue(reveal,"revealColumns"))||1);
+        const futureNodes=state.route.columns.slice(state.route.currentColumnIndex,state.route.currentColumnIndex+revealCount)
+          .flatMap(column=>column.nodes)
+          .filter(node=>!state.route.relicRevealedNodeIds.includes(node.id));
+        state.route.relicRevealedNodeIds.push(...futureNodes.map(node=>node.id));
+        if(global.GameRunRouteSystem?.isV2(state.route)){
+          if(reveal.sourceLevel>=Math.max(1,Number(reveal.canAddEdgeAtLevel)||Infinity)){
+            global.GameRunRouteSystem.addAdjacentEdge(state.route,{fromNodeId:completedNode.id});
+          }
+          global.GameRunRouteSystem.revealHiddenEdges(state.route,{floor:completedNode.floor,count:revealCount});
+        }
         state.route.relicRevealActs.push(completedNode.act);
       }
+    }
+    const nextFloor=global.GameRunRouteSystem.currentFloor(state.route)?.id||completedNode.floor;
+    const floorExit=nextFloor!==completedNode.floor;
+    global.GameRunNodeSystem?.evaluate(state,{nodeCompleted:true,floorExit});
+    global.GameRelicV033Runtime?.afterRouteNode(state,completedNode);
+    if(floorExit){
+      const kind=completedNode.bossKind==="mid"?"midBoss":"floor";
+      if(global.GameInterfloorRewardSystem?.begin(state,{kind,floor:completedNode.floor,nextFloor}))return true;
     }
     state.phase = global.GameRunRouteSystem.routeComplete(state.route) ? "summary" : "route";
     return true;
@@ -292,23 +364,41 @@
     return state.mode === "route" ? currentRouteNode(state)?.type === "boss" : state.battleIndex === 3;
   }
 
+  function isMidBossBattle(state) {
+    return state?.mode === "route" && currentRouteNode(state)?.bossKind === "mid";
+  }
+
+  function isFinalBossBattle(state) {
+    return state?.mode === "route" ? Boolean(currentRouteNode(state)?.finalBoss) : state?.battleIndex === 3;
+  }
+
   function isEliteBattle(state) {
     return state.mode === "route" && currentRouteNode(state)?.type === "elite";
   }
+
+  function isEmergencyBattle(state){return state?.mode==="route"&&currentRouteNode(state)?.type==="emergency";}
 
   function battleSeed(state) {
     const opponentHash = [...String(state.currentOpponentId || "")].reduce((value, character) => Math.imul(value ^ character.charCodeAt(0), 16777619), 2166136261);
     return (state.seed ^ Math.imul(state.battleIndex + 1, 0x45d9f3b) ^ opponentHash) >>> 0;
   }
 
-  function completeBattle(state, won) {
+  function completeBattle(state, won, metrics = {}) {
     if (state.phase !== "battle" || !state.currentOpponentId) return false;
     const opponentId = state.currentOpponentId;
     const boss = isBossBattle(state);
+    const midBoss = isMidBossBattle(state);
+    const finalBoss = isFinalBossBattle(state);
     const elite = isEliteBattle(state);
+    const emergency=isEmergencyBattle(state);
+    const routeNode=currentRouteNode(state);
     const nodeId = currentRouteNode(state)?.id || null;
-    const finalTrial=Boolean(boss&&state.selfProof?.finalTrial);
-    state.battleHistory.push({opponentId, won: Boolean(won), boss, elite, specialBoss:Boolean(boss&&state.observationDepth==="trace"&&!finalTrial), finalTrial, nodeId, index: state.battleIndex, seed: battleSeed(state)});
+    const finalTrial=Boolean(finalBoss&&state.selfProof?.finalTrial);
+    state.battleHistory.push({opponentId, won: Boolean(won), boss, midBoss, finalBoss, elite, emergency,
+      floor:routeNode?.floor||1,combatTier:finalBoss?4:midBoss?3:routeNode?.floor||1,
+      specialBoss:Boolean(finalBoss&&state.observationDepth==="trace"&&!finalTrial), finalTrial, nodeId, index: state.battleIndex, seed: battleSeed(state),
+      playerArea:nonNegative(metrics.playerArea),enemyArea:nonNegative(metrics.enemyArea),neutralArea:nonNegative(metrics.neutralArea),
+      actions:nonNegative(metrics.actions)});
     if (!won) {
       state.outcome = "defeat";
       state.phase = "summary";
@@ -317,8 +407,9 @@
     if (!state.encounteredOpponentIds.includes(opponentId)) state.encounteredOpponentIds.push(opponentId);
     state.opponentHistory.push(opponentId);
     state.currentOpponentId = null;
+    state.relicPreparedBattle=null;
     state.battleIndex += 1;
-    if (boss) {
+    if (finalBoss) {
       if (state.mode === "route") global.GameRunRouteSystem.completeSelectedNode(state.route, {won: true, opponentId});
       if(finalTrial){
         state.outcome=null;
@@ -329,15 +420,33 @@
       }
     } else {
       const effects = global.GameOuterProgressionSystem?.combinedEffects(state) || {};
-      state.currency += (elite ? 60 : 40) + (elite ? effects.eliteCurrency || 0 : effects.battleCurrency || 0);
+      const routeCurrency=global.GameRunNodeSystem?.currencyFor(routeNode);
+      state.currency += (routeCurrency??(midBoss ? 45 : elite ? 60 : 40)) + (elite ? effects.eliteCurrency || 0 : effects.battleCurrency || 0);
       state.phase = "reward";
-      if(elite)global.GameOuterProgressionSystem?.grantEliteArtifact(state);
+      if(elite)global.GameOuterProgressionSystem?.prepareEliteArtifact(state);
     }
+    return true;
+  }
+
+  function abandonRun(state,metrics={}){
+    if(!state||state.settlement||!["route","opponent","battle"].includes(state.phase))return false;
+    const abandonedFrom=state.phase;
+    if(state.phase==="battle"&&state.currentOpponentId){
+      if(!completeBattle(state,false,metrics))return false;
+      const battle=state.battleHistory.at(-1);
+      if(battle)battle.abandoned=true;
+    }
+    state.outcome="abandoned";
+    state.phase="summary";
+    state.abandonedAt={phase:abandonedFrom,nodeId:currentRouteNode(state)?.id||null,battleIndex:state.battleIndex};
+    state.currentOpponentId=null;
+    state.relicPreparedBattle=null;
     return true;
   }
 
   function completeReward(state) {
     if (state.phase !== "reward") return false;
+    if(global.GameOuterProgressionSystem?.hasPendingEliteArtifact(state))return false;
     if (state.mode === "route") return completeRouteNode(state, {won: true, reward: state.rewardHistory.at(-1) || null});
     state.phase = "event";
     return true;
@@ -364,26 +473,35 @@
     return completeRouteNode(state, {choice});
   }
 
+  function completeCache(state,choiceId){
+    if(state?.phase!=="cache"||state.mode!=="route")return false;
+    const node=currentRouteNode(state),result=global.GameRunNodeSystem?.resolveCache(state,node,choiceId);
+    return result&&completeRouteNode(state,{cache:result});
+  }
+
+  function completeCommission(state){
+    if(state?.phase!=="commission"||state.mode!=="route")return false;
+    const node=currentRouteNode(state),commission=global.GameRunNodeSystem?.acceptCommission(state,node);
+    return commission&&completeRouteNode(state,{commissionId:commission.id});
+  }
+
   function applySettlement(state, profile) {
     if (state.phase !== "summary" && !state.settlement) return null;
     if (state.settlement) return state.settlement;
     const effects = global.GameOuterProgressionSystem?.combinedEffects(state) || {};
-    const baseAnchors = state.outcome === "victory" ? 100 : 35 + state.battleIndex * 10;
     const minimum = profile.facilities.aetherRefinery > 0 ? 0 : WORKSHOP_COST;
-    const anchorGain = Math.max(minimum, Math.round(baseAnchors * (effects.anchorMultiplier || 1)));
-    const settlementContext={outcome:state.outcome,eventsAtLeast3:state.eventsCompleted>=3};
-    const relicMemory=global.GameRelicMechanismSystem?.applyNumber(effects.relicHooks,"settlement",0,settlementContext)||0;
-    const deckUnchanged=JSON.stringify(state.initialDeckSnapshot||[])===JSON.stringify(state.deck||[]);
-    const relicAnchors=global.GameRelicMechanismSystem?.applyNumber(effects.relicHooks,"battleEnd",0,{boss:true,won:state.outcome==="victory",deckUnchanged})||0;
-    const memoryGain = (state.outcome === "victory" ? 3 : 1) + (effects.memoryGain || 0)+relicMemory;
+    const score=global.GameRunSettlementScoreSystem?.score(state,{effects,minimumAnchors:minimum});
+    const anchorGain=score?.anchorGain??minimum;
+    const relicAnchors=score?.relicBonus||0;
+    const memoryGain=score?.memoryGain||(state.battleHistory.length?1:0);
     syncAnchors(profile);
-    profile.resources.anchors += anchorGain+relicAnchors;
+    profile.resources.anchors += anchorGain;
     profile.resources.research += nonNegative(state.research);
     profile.resources.fragments += nonNegative(state.fragments);
     profile.memories[state.role] = (profile.memories[state.role] || 0) + memoryGain;
     profile.stats.runs += 1;
     if (state.outcome === "victory") profile.stats.victories += 1;
-    else profile.stats.defeats += 1;
+    else if(state.outcome === "defeat") profile.stats.defeats += 1;
     profile.ownedArtifacts = unique([...profile.ownedArtifacts, ...state.artifacts.map(item => item.id)]);
     profile.battleArchive = [...profile.battleArchive, ...state.battleHistory.map(item => ({...item, runId: state.id, role: state.role}))].slice(-30);
     syncAnchors(profile);
@@ -400,7 +518,7 @@
     global.GameFormalArchiveSystem?.recordRun(profile,state);
     global.GameFormalArchiveSystem?.recordChallenge(profile,state);
     global.GameFormalArchiveSystem?.evaluateAchievements(profile);
-    state.settlement = {anchorGain:anchorGain+relicAnchors, memoryGain, researchGain: nonNegative(state.research), fragmentGain: nonNegative(state.fragments), relicAnchorGain:relicAnchors, applied: true};
+    state.settlement = {anchorGain, memoryGain, researchGain: nonNegative(state.research), fragmentGain: nonNegative(state.fragments), relicAnchorGain:relicAnchors, score, applied: true};
     state.phase = "facility";
     return state.settlement;
   }
@@ -439,8 +557,8 @@
   global.GameOuterLoopSystem = Object.freeze({
     SCHEMA_VERSION, WORKSHOP_COST, DEFAULT_PROTOCOL, UNLOCKED_PROTOCOL, FACILITY_IDS,
     createProfile, normalizeProfile, syncAnchors, createRun, normalizeRun, availableOpponents,
-    currentRouteNode, selectRouteNode, completeRouteNode, lockOpponent, isBossBattle, isEliteBattle,
-    battleSeed, completeBattle, completeReward, completeEvent, completeShop, completeRest,
+    currentRouteNode, selectRouteNode, completeRouteNode, lockOpponent, isBossBattle, isMidBossBattle, isFinalBossBattle, isEliteBattle,isEmergencyBattle,
+    battleSeed, completeBattle,abandonRun, completeReward, completeEvent, completeShop, completeRest,completeCache,completeCommission,
     applySettlement, handleFacility, visitRoom, canReturnToHall, returnToHall
   });
 })(typeof window === "undefined" ? globalThis : window);

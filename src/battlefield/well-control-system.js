@@ -9,6 +9,17 @@
     angularSamples: 72
   });
 
+  function crystalOwnerAt(regions,point){
+    if(!regions||!point)return 0;
+    const matches=typeof regions.queryPoint==="function"
+      ?regions.queryPoint(point)
+      :Array.isArray(regions)?regions.filter(region=>
+        region?.type==="crystal"&&global.GameContinuousGeometry?.containsPoint(region.shape,point)):[];
+    const owners=new Set(matches.filter(region=>region.type==="crystal"&&Math.abs(Number(region.owner))===1)
+      .map(region=>Number(region.owner)));
+    return owners.size===1?[...owners][0]:0;
+  }
+
   function ringControl(paintField, position, options = {}) {
     if (!paintField?.sample || !position) {
       return Object.freeze({playerRatio: 0, enemyRatio: 0, neutralRatio: 1, samples: 0});
@@ -24,10 +35,12 @@
       const radius = innerRadiusU + (outerRadiusU - innerRadiusU) * (radial + 0.5) / radialSamples;
       for (let index = 0; index < angularSamples; index++) {
         const angle = index * Math.PI * 2 / angularSamples;
-        const value = Math.max(-1, Math.min(1, Number(paintField.sample({
+        const point={
           x: position.x + Math.cos(angle) * radius,
           y: position.y + Math.sin(angle) * radius
-        })) || 0));
+        };
+        const crystalOwner=crystalOwnerAt(options.regions,point);
+        const value=crystalOwner||Math.max(-1,Math.min(1,Number(paintField.sample(point))||0));
         player += Math.max(0, value);
         enemy += Math.max(0, -value);
         samples++;
@@ -50,5 +63,5 @@
     return 0;
   }
 
-  global.GameWellControlSystem = Object.freeze({defaults: DEFAULTS, ringControl, controllingOwner});
+  global.GameWellControlSystem = Object.freeze({defaults: DEFAULTS, ringControl, controllingOwner,crystalOwnerAt});
 })(typeof window === "undefined" ? globalThis : window);

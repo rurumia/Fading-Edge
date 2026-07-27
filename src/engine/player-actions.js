@@ -38,10 +38,10 @@ function selectCard(id){
   }
 }
 
-function beginArchiveCardSelection(instance){
+function beginArchiveCardSelection(instance,archiveMode=B.selected?.archiveMode||"normal"){
   const def=getDef(instance);
   if(!def||!B.player.hand.includes(instance))return false;
-  B.selected={kind:"archiveTarget",inst:instance,def};
+  B.selected={kind:"archiveTarget",inst:instance,def,archiveMode};
   B.targetStep=0;B.targetData=null;
 
   if(def.target==="discardArchive"){
@@ -61,22 +61,33 @@ function beginArchiveCardSelection(instance){
 
 function commitArchiveSelection(target){
   if(B.selected?.kind!=="archiveTarget")return false;
-  const {inst,def}=B.selected,s=B.player;
+  const {inst,def,archiveMode="normal"}=B.selected,s=B.player;
   if(!validateTarget(def,1,target)){
     addLog("目标非法，请重新选择归档目标。","s");
     return false;
   }
   const targetSnapshot=GameArchiveTargetSnapshot.capture(def,target);
+  const overclock=archiveMode==="overclock";
+  const overclockCost=overclock?GameRoleSkillAugmentationSystem.overclockCost(def.cost):0;
+  if(overclock&&(!GameRoleSkillAugmentationSystem.overclockReady(B,s)||s.ink<overclockCost))return false;
   const skill=roleDef(s.role)?.skill;
   const handler=skill&&ROLE_SKILLS[skill.id];
   if(!handler||!handler.execute({instance:inst,targetSnapshot},s))return false;
 
-  s.skillCd=skill.cooldown;
-  drawTo(s,5);
+  if(overclock){
+    payInk(s,overclockCost);
+    GameRoleSkillAugmentationSystem.beginOverclockCooldown(B,s);
+  }
+  s.skillCd=resolvedRoleSkillCooldown(skill,s);
+  drawTo(s,GameRoleSkillAugmentationSystem.archiveDrawLimit(B,s.owner));
   B.selected=null;
   s.bonusPlayAfterSacrifice=false;
-  addLog(`玩家归档「${def.name}」，目标已锁定。`,"p");
-  submitAction();
+  addLog(`玩家${overclock?"通过超频旁路":""}归档「${def.name}」，目标已锁定${overclock?`，支付 ${formatInk(overclockCost)} 墨水且保留行动`:""}。`,"p");
+  const relicContinuation=!overclock&&GameRoleSkillAugmentationSystem.artifactLevel(B,"20735")>=3&&
+    !B.skillAugmentRuntime.firstNormalArchiveContinued;
+  if(relicContinuation)B.skillAugmentRuntime.firstNormalArchiveContinued=true;
+  if(overclock||relicContinuation)updateUI();
+  else submitAction();
   return true;
 }
 
@@ -146,15 +157,20 @@ function commitPlayerCard(inst,def,target,{discardInstances=null}={}){
     return true;
   }
   if(discardRule&&!GameDiscardSelectionSystem.validate(s,inst,discardRule,discardInstances))return false;
-  if(!payInk(s,def.cost))return false;
+  const resolvedCost=GameBattleRelicBridge?.cardCost(B,s,inst,def)||def.cost;
+  if(!payInk(s,resolvedCost))return false;
   removeHandCard(s,inst);
   s.discard.push(inst);
   if(discardRule){
     const discarded=GameDiscardSelectionSystem.commit(s,inst,discardRule,discardInstances);
-    discarded.forEach(instance=>addLog(`玩家因${discardRule.reason}弃置「${instance.name}」。`,"s"));
+    discarded.forEach(instance=>{
+      addLog(`玩家因${discardRule.reason}弃置「${instance.name}」。`,"s");
+      GameBattleRelicBridge?.emit(B,"cardDiscarded",{owner:1,cardId:instance.id,cardTags:getDef(instance)?.tags||[],reason:"cost",voluntary:true});
+    });
   }
   drawTo(s,5);
   markCardPlayed(s,def);
+  GameBattleRelicBridge?.emit(B,"cardPlayed",{owner:1,cardId:inst.id,cardName:def.name,cardTags:def.tags||[],archived:false});
   try{
     executeCard(def,1,target,{sourceInstance:inst});
     refundSpellSystems(1,def);
@@ -355,9 +371,30 @@ function endTurn(){
 const ROLE_SKILLS={
   tailwind:{
     execute(target,side){
-      const u=target.id?target:unitAt(target);
-      if(!u||u.owner!==side.owner||u.height!==1||u.cell.air||continuousSpellBlockedUnit(u))return false;
-      makeFlying(u,Math.max(1,Math.ceil(cardCostByUnit(u)/2)));
+      const u=target?.id?target:unitAt(target);
+      if(!u||u.owner!==side.owner||continuousSpellBlockedUnit(u))return false;
+      if(u.height===2){
+        if(!GameRoleSkillAugmentationSystem.active(B,"sina-reverse-gale",side.owner))return false;
+        return landUnit(u);
+      }
+      if(u.height!==1||u.cell.air)return false;
+      const storesPaint=GameRoleSkillAugmentationSystem.active(B,"sina-stored-gale",side.owner);
+      const duration=storesPaint?2:Math.max(1,Math.ceil(cardCostByUnit(u)/2));
+      if(!makeFlying(u,duration))return false;
+      u.skillStoresFlightPaint=storesPaint;
+      const relicLevel=GameRoleSkillAugmentationSystem.artifactLevel(B,"sina");
+      if(relicLevel){
+        u.shield++;
+        u.skillLandingPaintArea=(Number(u.skillLandingPaintArea)||0)+[0,0,4,6][relicLevel];
+        if(relicLevel>=3&&!B.skillAugmentRuntime.firstRelicSkillUsed){u.shield++;B.skillAugmentRuntime.firstRelicSkillUsed=true;}
+      }
+      if(GameRoleSkillAugmentationSystem.active(B,"sina-linked-gale",side.owner)){
+        const center=GameBattlefieldAdapter.unitPosition(u);
+        const linked=B.units.filter(unit=>!unit.dead&&unit!==u&&unit.owner===side.owner&&unit.height===1&&!unit.cell.air&&!continuousSpellBlockedUnit(unit))
+          .map(unit=>({unit,distance:GameWorldSpace.distance(center,GameBattlefieldAdapter.unitPosition(unit))}))
+          .filter(item=>item.distance<=3).sort((a,b)=>a.distance-b.distance||a.unit.birth-b.unit.birth)[0]?.unit;
+        if(linked)makeFlying(linked,1);
+      }
       return true;
     },
     aiTarget(side){
@@ -367,18 +404,23 @@ const ROLE_SKILLS={
   },
   closeReading:{
     execute(target,side){
-      const shape=closeReadingShape(target);
+      const shape=closeReadingShape(target,side.owner);
       if(!shape||!canUseCloseReadingAt(target,side)){
         addLog("精读区域必须完整位于战场内、接触己方墨迹且不能触及噤声区。","s");
         return false;
       }
-      markStudyCircle(shape.center,FINE_CONTINUOUS_RADIUS.study,{source:"skill",owner:side.owner});
+      markStudyCircle(shape.center,shape.radius,{source:"skill",owner:side.owner});
       B.units.filter(unit=>!unit.dead&&unit.owner===side.owner).forEach(unit=>{
         const body=unitWorldCircle(unit);
         if(!GameContinuousGeometry.intersectsCircle(shape,body.center,body.radius))return;
-        unit.shield++;
+        unit.shield+=GameRoleSkillAugmentationSystem.studyShields(B,side.owner);
         if(continuousInkTouchesUnit(side.owner,unit))triggerStudy(unit,unit.cell,false);
       });
+      if(GameRoleSkillAugmentationSystem.active(B,"fine-mirrored-index",side.owner)){
+        const mirror={x:GameWorldSpace.width-shape.center.x,y:shape.center.y};
+        if(GameContinuousGeometry.shapeInsideWorld(GameContinuousGeometry.circle(mirror,shape.radius)))
+          markStudyCircle(mirror,shape.radius,{source:"skill-mirror",owner:side.owner});
+      }
       triggerAdjacentRecorders(shape,side.owner);
       return true;
     },
@@ -392,15 +434,31 @@ const ROLE_SKILLS={
       const instance=target?.instance||null;
       const def=instance&&getDef(instance);
       const snapshot=target?.targetSnapshot||null;
-      return !!def&&GameArchiveSystem.archiveHand(side,instance,
-        GameArchiveCastSystem.waitTurns(def,snapshot),snapshot);
+      const baseWait=def&&GameArchiveCastSystem.waitTurns(def,snapshot);
+      const archived=!!def&&GameArchiveSystem.archiveHand(side,instance,
+        GameRoleSkillAugmentationSystem.archiveWait(B,side.owner,baseWait),snapshot);
+      if(archived)GameBattleRelicBridge?.emit(B,"cardArchived",{owner:side.owner,cardId:instance.id,
+        cardName:def.name,cardTags:def.tags||[],source:"skill"});
+      return archived;
     }
   },
   stringPlay:{
     execute(target,s){
       const cell=target?.r!==undefined?target:GameBattlefieldAdapter.worldToCell(target,B.cells);
-      if(!cell||cell.owner!==s.owner||!GAME_API.canSummonToken(cell)||continuousRegionAt("spellBlock",cell))return false;
-      return !!GAME_API.summonStringPuppet(s.owner,cell);
+      const placementOptions={paintSample:c=>(B.spatial?.paint?.sample(GameBattlefieldAdapter.cellToWorld(c))||0)*ownerSign(s.owner),neighborCells:neighbors};
+      if(!cell||!GameRoleSkillAugmentationSystem.canPlaceAlisaPuppet(B,s.owner,cell,placementOptions)||
+        !GAME_API.canSummonToken(cell)||continuousRegionAt("spellBlock",cell))return false;
+      const puppet=GAME_API.summonStringPuppet(s.owner,cell,{skillPuppet:true});
+      if(!puppet)return false;
+      const twinAugment=GameRoleSkillAugmentationSystem.active(B,"alisa-twin-stage",s.owner);
+      const relicEncore=GameRoleSkillAugmentationSystem.artifactLevel(B,"alisa")>=3&&!B.skillAugmentRuntime.firstRelicSkillUsed;
+      if(twinAugment||relicEncore){
+        const adjacent=neighbors(cell).find(candidate=>GAME_API.canSummonToken(candidate)&&
+          GameRoleSkillAugmentationSystem.canPlaceAlisaPuppet(B,s.owner,candidate,placementOptions));
+        if(adjacent)GAME_API.summonStringPuppet(s.owner,adjacent,{skillPuppet:true});
+        if(relicEncore)B.skillAugmentRuntime.firstRelicSkillUsed=true;
+      }
+      return true;
     },
     aiTarget(s){
       const enemies=B.units.filter(unit=>!unit.dead&&unit.owner!==s.owner);
@@ -410,13 +468,14 @@ const ROLE_SKILLS={
   }
 };
 
-function closeReadingShape(target){
+function closeReadingShape(target,owner=1){
   const center=GameSpatialEffectProfiles.centerOf(target);
-  return center?GameContinuousGeometry.circle(center,FINE_CONTINUOUS_RADIUS.study):null;
+  const radius=GameRoleSkillAugmentationSystem.studyRadius(B,owner,FINE_CONTINUOUS_RADIUS.study);
+  return center?GameContinuousGeometry.circle(center,radius):null;
 }
 
 function closeReadingScore(target,owner){
-  const shape=closeReadingShape(target);
+  const shape=closeReadingShape(target,owner);
   if(!shape)return -Infinity;
   return B.units.filter(unit=>!unit.dead&&unit.owner===owner).reduce((score,unit)=>{
     const body=unitWorldCircle(unit);
@@ -425,12 +484,15 @@ function closeReadingScore(target,owner){
 }
 
 function canUseCloseReadingAt(target,side=B.player){
-  const shape=closeReadingShape(target);
+  const shape=closeReadingShape(target,side.owner);
   if(!shape||!GameContinuousGeometry.shapeInsideWorld(shape))return false;
   const blocked=(B.spatial?.regions?.list("spellBlock")||[]).some(region=>
     GameContinuousGeometry.intersectsCircle(region.shape,shape.center,shape.radius)
   );
-  return !blocked&&continuousInkTouchesCircle(side.owner,shape.center,shape.radius);
+  const touchesInk=continuousInkTouchesCircle(side.owner,shape.center,shape.radius);
+  const continuesStudy=GameRoleSkillAugmentationSystem.active(B,"fine-continuous-annotation",side.owner)&&
+    continuousRegionTouchesCircle("study",shape.center,shape.radius,side.owner);
+  return !blocked&&(touchesInk||continuesStudy);
 }
 
 function useSkill(){
@@ -443,14 +505,34 @@ function useSkill(){
   updateUI();
 }
 
+function useOverclockArchive(){
+  if(B.busy||B.current!==1||B.player.role!=="20735"||B.player.sacrifices>0||
+    !GameRoleSkillAugmentationSystem.overclockReady(B,B.player))return false;
+  const affordable=B.player.hand.some(instance=>B.player.ink>=GameRoleSkillAugmentationSystem.overclockCost(getDef(instance).cost));
+  if(!affordable)return false;
+  B.selected={kind:"skill",role:B.player.role,archiveMode:"overclock"};
+  document.getElementById("selectionInfo").innerHTML=`<b>超频归档</b><br>选择一张手牌并锁定目标；确认后支付其基础费用的150%，归档完成但保留本回合行动。冷却 ${GameRoleSkillAugmentationSystem.overclockCooldown(B,1)} 回合。`;
+  updateUI();
+  return true;
+}
+
 function selectSkillHandCard(id){
   if(B.selected?.kind!=="skill")return;
   const skill=roleDef(B.player.role)?.skill;
   if(skill?.target!=="hand")return;
   const instance=B.player.hand.find(card=>card.id===id&&!card.archive);
   if(!instance)return;
-  if(skill.id==="archive")beginArchiveCardSelection(instance);
+  if(skill.id==="archive")beginArchiveCardSelection(instance,B.selected?.archiveMode||"normal");
   else executeSkill(instance);
+}
+
+function resolvedRoleSkillCooldown(skill,side){
+  let cooldown=GameRoleSkillAugmentationSystem.skillCooldown(B,side.role,skill.cooldown);
+  if(side.owner===1&&side.role==="fine"&&GameRoleSkillAugmentationSystem.artifactLevel(B,"fine")>=3&&
+    !B.skillAugmentRuntime.firstRelicSkillUsed){
+    cooldown=Math.max(0,cooldown-1);B.skillAugmentRuntime.firstRelicSkillUsed=true;
+  }
+  return cooldown;
 }
 
 function executeSkill(target){
@@ -458,7 +540,7 @@ function executeSkill(target){
   const skill=roleDef(s.role)?.skill;
   const handler=skill&&ROLE_SKILLS[skill.id];
   if(!handler||!handler.execute(target,s))return false;
-  s.skillCd=skill.cooldown;
+  s.skillCd=resolvedRoleSkillCooldown(skill,s);
   drawTo(s,5);
   B.selected=null;
   B._targetPreview=null;

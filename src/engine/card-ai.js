@@ -24,10 +24,8 @@ const CardAI=(()=>{
   }
 
   function continuousCrystalImpact(shape,owner){
-    const mask=shape&&B.spatial?.paint?.captureMask(shape,{
-      owner:ownerSign(owner),excludeCrystal:true
-    });
-    return {crystal:mask?continuousShapeArea(mask):0,waste:0,crystalMask:mask};
+    const mask=shape&&GameContinuousMaskTools.captureUncrystallizedInk(shape,owner);
+    return {crystal:mask?GameContinuousMaskTools.area(mask):0,waste:0,crystalMask:mask};
   }
 
   function legalLandingCell(u,c){
@@ -41,8 +39,9 @@ const CardAI=(()=>{
     if(d.target==="none")return [null];
     if(d.target==="overloadChoice")return [{payOverload:side(owner).ink>=d.cost+6}];
     if(d.target==="discardArchive"){
-      const seen=new Set(),instances=side(owner).discard.filter(instance=>
-        !seen.has(instance.name)&&seen.add(instance.name)).slice(0,3);
+      const seen=new Set(),instances=[...side(owner).discard]
+        .sort((left,right)=>left.priority-right.priority||left.order-right.order)
+        .filter(instance=>!seen.has(instance.name)&&seen.add(instance.name)).slice(0,3);
       return instances.length?[{instances}]:[];
     }
     if(d.target==="reaction")return [];
@@ -76,6 +75,8 @@ const CardAI=(()=>{
     if(d.target==="enemy")return enemy.filter(u=>!continuousSpellBlockedUnit(u)&&
       (d.name!=="索引重排"||!u.eternal)&&
       (d.name!=="谢幕断头台"||u.hp<=2&&!invokeUnitEffect(u,"instantKillImmune")));
+    if(d.name==="区域净化协议")return GameAreaPurgeTargeting.candidateCells(B.cells,owner)
+      .filter(c=>!continuousRegionAt("spellBlock",c)&&GameSpatialEffectProfiles.validPlacement(d.name,c));
     if(d.target==="cell")return B.cells.filter(c=>!continuousRegionAt("spellBlock",c)&&
       GameSpatialEffectProfiles.validPlacement(d.name,c)&&
       (owner===1?c.c<35:c.c>25)&&
@@ -171,6 +172,13 @@ CardAI.register("结晶共鸣",(d,owner)=>{
   },0);
   return CardAI.makeImpact({meaningful:regions.length>0,territory:spread});
 });
+CardAI.register("区域净化协议",(d,owner,target)=>{
+  const metrics=GameAreaPurgeTargeting.evaluate(owner,target);
+  return CardAI.makeImpact({meaningful:metrics.meaningful,
+    tactical:metrics.enemyUnitsPushed*3-metrics.friendlyUnitsPushed*4,
+    territory:metrics.enemyInkRemoved,waste:metrics.friendlyInkRemoved,
+    purgeMetrics:metrics});
+});
 CardAI.register("逻辑重构",(d,owner,target)=>{
   const {first,second}=target;
   const healing=(continuousRegionTouchesCircle("study",GameBattlefieldAdapter.cellToWorld(second.cell),first.body?.radius||.35)
@@ -199,8 +207,8 @@ CardAI.register("噤声",(d,owner,target)=>{
 });
 CardAI.register("奥术结晶界",(d,owner)=>{
   const boundary=GameContinuousGeometry.rect({x:owner===1?15:45,y:15},30,30);
-  const mask=B.spatial?.paint?.captureMask(boundary,{owner:ownerSign(owner),excludeCrystal:true});
-  const area=mask?continuousShapeArea(mask):0;
+  const mask=GameContinuousMaskTools.captureUncrystallizedInk(boundary,owner);
+  const area=mask?GameContinuousMaskTools.area(mask):0;
   return CardAI.makeImpact({meaningful:area>0,crystal:area});
 });
 CardAI.register("最终论文：永恒结晶",(d,owner,u)=>{
@@ -208,5 +216,17 @@ CardAI.register("最终论文：永恒结晶",(d,owner,u)=>{
   const crystal=Math.PI*FINE_CONTINUOUS_RADIUS.eternal**2;
   return CardAI.makeImpact({meaningful:true,tactical:6,resource:6,
     crystal});
+});
+CardAI.register("移花接木",(d,owner,target)=>{
+  const first=target?.first,second=target?.second;
+  if(!first||!second)return CardAI.makeImpact({meaningful:false});
+  const value=unit=>(unit.attack||0)*3+(unit.move||0)*1.5+(unit.paint||0)*2+
+    (unit.hp||0)+(unit.resource?4:0);
+  const separation=hexDistance(first.cell,second.cell);
+  return CardAI.makeImpact({meaningful:true,tactical:value(second)*2-value(first)+separation*.5});
+});
+CardAI.register("绿鳞迷宫",(d,owner,target)=>{
+  const neutral=cellsRadius(target,6).filter(cell=>cell.owner===0&&!cell.crystal).length;
+  return CardAI.makeImpact({meaningful:neutral>.25,territory:neutral,tactical:neutral*.35});
 });
 

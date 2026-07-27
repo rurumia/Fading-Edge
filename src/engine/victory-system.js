@@ -30,7 +30,7 @@ function updateWells(){
     let surrounded=0;
     if(B.spatial?.paint&&typeof GameWellControlSystem!=="undefined"){
       const position=GameBattlefieldAdapter.cellToWorld(w.cell);
-      w.ringControl=GameWellControlSystem.ringControl(B.spatial.paint,position);
+      w.ringControl=GameWellControlSystem.ringControl(B.spatial.paint,position,{regions:B.spatial.regions});
       surrounded=GameWellControlSystem.controllingOwner(w.ringControl);
     }else{
       const ns=neighbors(w.cell);
@@ -43,12 +43,16 @@ function updateWells(){
 
     if(w.owner===0){
       if(w.pending===surrounded){
+        const previousOwner=w.owner;
         w.owner=surrounded;w.pending=0;
         addLog(`墨井被${ownerName(surrounded)}占领。`,"b");
+        GameBattleRelicBridge?.emit(B,"wellControlChanged",{wellId:w.id,previousOwner,owner:surrounded,cause:"surrounded"});
       }else w.pending=surrounded;
     }else if(w.owner!==surrounded){
+      const previousOwner=w.owner;
       w.owner=0;w.pending=surrounded;
       addLog("墨井被敌对阵营包围，转为中立。","b");
+      GameBattleRelicBridge?.emit(B,"wellControlChanged",{wellId:w.id,previousOwner,owner:0,cause:"surrounded"});
     }
   });
 }
@@ -99,6 +103,7 @@ function battleResultMarkup(state){
 }
 
 function showBattleResult(){
+  if(!battleResultState&&B?.resultSnapshot)battleResultState=B.resultSnapshot;
   if(!battleResultState)return false;
   const dock=document.getElementById("battleResultDock");
   if(dock)dock.hidden=true;
@@ -114,6 +119,8 @@ function minimizeBattleResult(){
   modalAction=null;
   if(typeof hideUnitHoverCard==="function")hideUnitHoverCard();
   if(dock){
+    // The battlefield viewport clips children. Keep the collapsed result at page level.
+    if(dock.parentElement!==document.body)document.body.appendChild(dock);
     const {winner,reason,counts:c}=battleResultState;
     dock.innerHTML=`<b>${winner===1?"战斗胜利":"战斗失败"}</b><span>${reason}</span>`+
       `<small>玩家 ${(c.p/RULES.total*100).toFixed(1)}% · 敌人 ${(c.e/RULES.total*100).toFixed(1)}%</small>`+
@@ -123,10 +130,15 @@ function minimizeBattleResult(){
   return true;
 }
 
-function restoreBattleResult(){return showBattleResult()}
+function restoreBattleResult(){
+  const restored=showBattleResult();
+  if(!restored&&B?.ended&&B.resultSnapshot){battleResultState=B.resultSnapshot;return showBattleResult()}
+  return restored;
+}
 
 function clearBattleResult(){
   battleResultState=null;
+  if(B)B.resultSnapshot=null;
   const dock=document.getElementById("battleResultDock");
   if(dock){dock.hidden=true;dock.innerHTML=""}
   document.getElementById("modal")?.classList.remove("battle-result-open");
@@ -138,6 +150,7 @@ function endBattle(winner,reason){
   const c=counts();
   setTimeout(()=>{
     battleResultState={winner,reason,counts:c};
+    B.resultSnapshot=battleResultState;
     showBattleResult();
   },300);
 }
@@ -152,15 +165,15 @@ function showRewards(){
   const eliteRelic=outerRewards&&typeof outerEliteArtifactRewardDefinition==="function"?outerEliteArtifactRewardDefinition():null;
 
   openModal(`
-    <h1>选择一张奖励卡</h1>
-    ${eliteRelic?eliteRelic.definition?`<article class="elite-relic-reward">${artifactIconMarkup(eliteRelic.definition)}<div><span>精英额外奖励</span><b>${eliteRelic.definition.name}</b><small>${eliteRelic.definition.description}</small></div></article>`:`<p class="settlement-reward">精英遗珍已全部取得，改为获得 ${eliteRelic.reward.currency} 塔币。</p>`:""}
-    <div class="reward-grid">
+    <h1>${eliteRelic?"处理精英战利品":"选择一张奖励卡"}</h1>
+    ${eliteRelic?eliteRelic.definition?`<section class="elite-relic-reward"><article data-artifact-id="${eliteRelic.definition.id}" data-artifact-level="${artifactRewardResultLevel(eliteRelic.definition)}" tabindex="0">${artifactIconMarkup(eliteRelic.definition,"",artifactRewardResultLevel(eliteRelic.definition))}<div><span>精英战利品 · ${artifactRewardLevelLabel(eliteRelic.definition)}</span><b>${eliteRelic.definition.name}</b><small>${eliteRelic.definition.description}</small></div></article><div class="elite-relic-actions"><button class="primary-command" onclick="claimEliteArtifactReward()">拿走</button><button onclick="declineEliteArtifactReward()">不要</button></div></section>`:`<section class="elite-relic-reward"><p class="settlement-reward">所有遗珍均已满级，可改为拿走 ${eliteRelic.reward.currency} 塔币。</p><div class="elite-relic-actions"><button class="primary-command" onclick="claimEliteArtifactReward()">收下塔币</button><button onclick="declineEliteArtifactReward()">不要</button></div></section>`:""}
+    <div class="reward-grid ${eliteRelic?"reward-grid-locked":""}" ${eliteRelic?'aria-hidden="true"':""}>
       ${rewards.map(d=>cardVisual(d,{
         className:"reward-card",
-        attributes:`onclick="takeReward('${d.name.replaceAll("'","\\'")}')" tabindex="0"`
+        attributes:eliteRelic?'aria-disabled="true"':`onclick="takeReward('${d.name.replaceAll("'","\\'")}')" tabindex="0"`
       })).join("")}
     </div>
-    ${outerRewards?`<button class="reward-skip" onclick="skipOuterReward()">跳过奖励</button>`:""}
+    ${outerRewards&&!eliteRelic?`<button class="reward-skip" onclick="skipOuterReward()">跳过奖励</button>`:""}
   `);
 }
 

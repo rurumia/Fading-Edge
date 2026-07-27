@@ -37,6 +37,7 @@ async function unitAct(u){
 
   if(u.skipMoveOnce){u.skipMoveOnce=false;u.rooted=true}
   if(u.rooted||movementFor(u)<=0){
+    storeSkillFlightPaint(u,0);
     if(u.height===1&&effectivePaint(u)>0&&!u.neutralBeast)paintUnitCell(u,u.cell);
     attackAdjacent(u);
     u.silencedOnce=false;
@@ -49,6 +50,7 @@ async function unitAct(u){
   const actionDuration=Math.max(350,Math.min(1400,plan.path.length/5*1000))/B.speed;
   const guidePoints=[u.cell,...plan.path].map(GameBattlefieldAdapter.cellToWorld);
   const motion=GameBrushMotion.create(guidePoints,{type:movementCurveType(u),seed:u.id});
+  storeSkillFlightPaint(u,motion.length);
   const paintOperations=curvePaintOperations(u,motion.points);
   let revealedPaint=0;
   let continuousEnemyAreaRemoved=0;
@@ -106,6 +108,16 @@ async function unitAct(u){
     if(!u.dead)GameStatusSystem.invoke(u,"afterAction",{api:GAME_API});
     u.effectMove=0;u.effectAttack=0;u.effectPaint=0;
   }
+}
+
+function storeSkillFlightPaint(unit,pathLength){
+  const paintRate=effectivePaint(unit);
+  if(unit.height!==2||!unit.skillStoresFlightPaint||paintRate<=0)return 0;
+  const brush=GameBrushProfiles.forUnit(unit,paintRate);
+  const width=Math.max(.1,Number(brush.widthU)||.75);
+  const area=pathLength>0?Math.max(Math.PI*(width/2)**2,pathLength*width*.78):Math.PI*(width/2)**2;
+  unit.skillStoredPaintArea=(Number(unit.skillStoredPaintArea)||0)+area;
+  return area;
 }
 
 function canEnterCell(u,cell){
@@ -427,6 +439,7 @@ function moveUnit(u,dest,options={}){
     if(event.stopMovement)u._movementStopped=true;
   }
   B.dirty=true;
+  GameBattleRelicBridge?.emit(B,"unitMoved",{owner:u.owner,unitId:u.id,from:{r:from.r,c:from.c},to:{r:dest.r,c:dest.c},distance:hexDistance(from,dest),reason:settings.teleport?"teleport":"action"});
   return true;
 }
 
@@ -502,7 +515,7 @@ function attackAdjacent(u,preferred=null){
 }
 
 function damage(u,amount,source=null,options={}){
-  if(u.shield>0){u.shield--;return 0}
+  if(u.shield>0){u.shield--;GameBattleRelicBridge?.emit(B,"unitDamaged",{owner:u.owner,unitId:u.id,source:source?.id||null,amount:0,prevented:amount,lethal:false});return 0}
   if(u.halfDamage)amount=Math.ceil(amount/2);
   if(amount>=u.hp&&!options.noResponse){
     const s=side(u.owner),instance=s.hand.find(card=>getDef(card)?.effectId==="alisa.substitute-puppet");
@@ -511,6 +524,7 @@ function damage(u,amount,source=null,options={}){
     }))return 0;
   }
   u.hp-=amount;
+  GameBattleRelicBridge?.emit(B,"unitDamaged",{owner:u.owner,unitId:u.id,source:source?.id||null,amount,prevented:0,lethal:u.hp<=0});
   if(amount>0&&u.hp>0&&typeof playUnitAnimation==="function")playUnitAnimation(u,"hurt",260/B.speed);
   return amount;
 }

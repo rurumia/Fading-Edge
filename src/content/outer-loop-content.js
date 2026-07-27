@@ -15,7 +15,7 @@
     {
       id:"aetherRefinery",name:"以太提炼室",asset:"images/outer-loop/facility-aether-refinery.png",maxLevel:4,
       costs:[0,60,140,220,340],
-      levels:["开放基础资源转换","开放遗珍制作","开放遗珍升级","开放协议改造"]
+      levels:["开放第一项角色技能校准","开放第二项角色技能校准","开放第三项角色技能校准","开放 Boss 技能遗珍提取"]
     },
     {
       id:"astralObservatory",name:"星图观测台",asset:"images/outer-loop/facility-astral-observatory.png",maxLevel:4,
@@ -31,24 +31,24 @@
 
   const protocols = Object.freeze([
     {id:"observer",role:"common",name:"稳定观测",description:"使用标准战斗规则完成本次观测。",effect:{}},
-    {id:"tailwind-chart",role:"sina",name:"顺风星图",description:"每场战斗开始时获得 3 墨水。",effect:{startInk:3}},
+    {id:"tailwind-chart",role:"sina",name:"顺风星图",description:"每场战斗开始时获得 3 墨水，并同步提高 3 墨水上限。",effect:{startInk:3}},
     {id:"cloud-anchor",role:"sina",name:"云端锚定",description:"初始墨水上限提高 2。",effect:{initialCap:2}},
     {id:"return-current",role:"sina",name:"归航气流",description:"跳过战斗奖励时额外获得 15 塔币。",effect:{skipRewardCurrency:15}},
     {id:"crystalline-margin",role:"fine",name:"结晶页边",description:"每场战斗开始时获得 1 层护盾储备。",effect:{openingShield:1}},
     {id:"measured-defense",role:"fine",name:"测定防线",description:"精英战额外奖励 20 塔币。",effect:{eliteCurrency:20}},
     {id:"xilu-interface",role:"fine",name:"边界记录",description:"事件获得的研究资料增加 1。",effect:{researchBonus:1}},
-    {id:"scheduled-archive",role:"20735",name:"预定归档",description:"每场战斗开始时获得 2 墨水。",effect:{startInk:2}},
+    {id:"scheduled-archive",role:"20735",name:"预定归档",description:"每场战斗开始时获得 2 墨水，并同步提高 2 墨水上限。",effect:{startInk:2}},
     {id:"recovery-loop",role:"20735",name:"回收循环",description:"商店卡牌价格降低 10%。",effect:{shopDiscount:.1}},
     {id:"cold-start",role:"20735",name:"冷启动",description:"初始墨水上限提高 3。",effect:{initialCap:3}},
-    {id:"hidden-thread",role:"alisa",name:"隐线开场",description:"每场战斗开始时获得 3 墨水。",effect:{startInk:3}},
+    {id:"hidden-thread",role:"alisa",name:"隐线开场",description:"每场战斗开始时获得 3 墨水，并同步提高 3 墨水上限。",effect:{startInk:3}},
     {id:"venom-ledger",role:"alisa",name:"毒液账本",description:"事件塔币收益提高 20%。",effect:{eventCurrencyMultiplier:1.2}},
     {id:"encore-puppet",role:"alisa",name:"返场人偶",description:"战斗奖励跳过时获得一件锚印遗珍的升级机会。",effect:{skipArtifactUpgrade:1}}
   ]);
 
   const legacyArtifacts = [
     ["thread-compass","丝线罗盘","路线情报会显示下一列的具体节点。",55,{routeReveal:1}],
-    ["sealed-ink-vial","封口墨瓶","每场战斗开始时获得 2 墨水。",60,{startInk:2}],
-    ["brass-card-knife","黄铜裁页刀","商店精简服务价格降低 10 塔币。",50,{serviceDiscount:10}],
+    ["sealed-ink-vial","封口墨瓶","每场战斗开始时获得 2 墨水，并同步提高 2 墨水上限。",60,{startInk:2}],
+    ["brass-card-knife","黄铜裁页刀","商店「卡页整理」服务的塔币价格降低 15。",50,{serviceDiscount:15}],
     ["memory-lens","记忆透镜","观测结算时额外获得 1 记忆回想。",75,{memoryGain:1}],
     ["anchor-nail","锚定长钉","观测结算获得的存在锚点提高 15%。",80,{anchorMultiplier:1.15}],
     ["crystal-ruler","结晶标尺","精英战奖励额外增加 15 塔币。",65,{eliteCurrency:15}],
@@ -70,46 +70,67 @@
   const v027Artifacts = [
     {
       id:"shed-cage-key",name:"褪笼铜钥",rarity:"罕见",price:82,
-      description:"每场战斗开始时，在敌方半场放出一只属于玩家的游荡墨兽。",
-      acquisition:["elite","event"],hooks:{battleStart:{action:"spawnNeutralBeast",owner:"player",bossEnemyDistance:3}}
+      description:"开场在敌方半场放出扰边墨兽；校准后获得护盾与清色回墨。",
+      acquisition:["elite","event","boss"],hooks:{
+        battleStart:{action:"spawnNeutralBeast",owner:"player",bossEnemyDistance:3,shieldByLevel:[0,1,1],clearThresholdByLevel:[12,18,12]},
+        territoryPainted:{action:"beastClearInk",thresholdByLevel:[12,18,12],inkByLevel:[0,0,1],once:"battle"}
+      }
     },
     {
       id:"torn-page-counter",name:"裂页计数器",rarity:"普通",price:58,
-      description:"战场同时存在的尚未触发临时物品上限提高 1。",
-      acquisition:["shop","event"],hooks:{temporaryItemCap:{operation:"add",value:1}}
+      description:"待触发临时物品上限 +1；玩家消耗物品后获得墨水。",
+      acquisition:["start","shop","event","anchor"],hooks:{
+        temporaryItemCap:{operation:"add",value:1},
+        temporaryItemConsumed:{action:"gainInk",inkByLevel:[1,1,1],usesByLevel:[1,1,2],nextIntervalDeltaByLevel:[0,-1,-1],owner:1}
+      }
     },
     {
       id:"sealed-blue-vial",name:"封口蓝瓶",rarity:"普通",price:62,
-      description:"每场战斗开始时，在玩家半场边缘固定刷新一个墨瓶。",
-      acquisition:["shop","event"],hooks:{temporaryItemOpeningSpawn:{typeId:"ink-bottle",count:1,half:"player",position:"edge",required:3}}
+      description:"开场在玩家半场边缘生成专属墨瓶；校准后更快占领并额外回墨。",
+      acquisition:["start","shop","event","anchor"],hooks:{
+        temporaryItemOpeningSpawn:{typeId:"ink-bottle",count:1,half:"player",position:"edge",requiredByLevel:[3,2,2],mark:"sealed-blue-vial"},
+        temporaryItemConsumed:{action:"gainInk",inkByLevel:[0,0,1],usesByLevel:[0,0,1],when:{owner:1,typeId:"ink-bottle",mark:"sealed-blue-vial"}}
+      }
     },
     {
       id:"rewind-tower-clock",name:"倒拨塔钟",rarity:"罕见",price:88,
-      description:"临时物品刷新间隔缩短 1 回合，同时存在上限提高 1。",
-      acquisition:["elite"],hooks:{temporaryItemSchedule:{operation:"add",value:-1},temporaryItemCap:{operation:"add",value:1}}
+      description:"刷新间隔 -1、上限 +1；校准后提高首次刷新密度。",
+      acquisition:["elite","event"],hooks:{
+        temporaryItemSchedule:{operation:"add",value:-1},temporaryItemCap:{operation:"add",value:1},
+        temporaryItemCount:{operation:"add",levelValues:[0,1,1],when:{firstRandomSpawn:true}},
+        temporaryItemConsumed:{action:"setNextInterval",interval:1,usesByLevel:[0,0,1],minimumLevel:3,when:{owner:1}}
+      }
     },
     {
       id:"blank-manifest",name:"空白货单",rarity:"罕见",price:86,
-      description:"每场战斗第一次随机刷新必定包含复印机。",
-      acquisition:["shop","event"],hooks:{temporaryItemPool:{fixedTypeId:"copier",fixedCount:1,once:"battle"}}
+      description:"首次随机刷新固定包含复印机；校准后降低占领与首张复制卡费用。",
+      acquisition:["shop","event","boss"],hooks:{
+        temporaryItemPool:{fixedTypeId:"copier",fixedCount:1,once:"battle",mark:"blank-manifest"},
+        temporaryItemClaim:{action:"reduceRequired",value:-1,min:2,minimumLevel:2,when:{phase:"begin",typeId:"copier",mark:"blank-manifest"}},
+        cardCostResolved:{operation:"add",value:-1,minimumLevel:3,once:"battle",when:{temporaryCopy:true,copySource:"blank-manifest"}}
+      }
     },
     {
       id:"boundary-ruler",name:"边界量尺",rarity:"罕见",price:84,
       description:"玩家书灵每场第一次开始占领临时物品时，所需回合减少 1，最低为 2。",
-      acquisition:["elite","event"],hooks:{temporaryItemClaim:{action:"reduceRequired",value:-1,min:2,when:{phase:"begin",owner:1}}}
+      acquisition:["elite","event","boss"],hooks:{temporaryItemClaim:{action:"reduceRequired",value:-1,minByLevel:[2,2,1],usesByLevel:[1,2,999],when:{phase:"begin",owner:1}}}
     },
     {
       id:"double-sided-rain-tag",name:"双面雨签",rarity:"普通",price:56,
-      description:"奇数个临时物品刷新时，第一个固定出现在劣势方半场靠近中场的位置。",
-      acquisition:["shop","event"],hooks:{temporaryItemPlacement:{half:"disadvantaged",position:"center",applyTo:"first",when:{odd:true}}}
+      description:"奇数次刷新将首件物品放到劣势方边界；校准后提供追赶收益。",
+      acquisition:["start","shop","event","anchor"],hooks:{
+        temporaryItemPlacement:{half:"disadvantaged",position:"center",applyTo:"first",mark:"double-sided-rain-tag",when:{odd:true}},
+        temporaryItemClaim:{action:"reduceRequired",value:-1,min:2,minimumLevel:2,when:{phase:"begin",owner:1,markedBy:"double-sided-rain-tag",playerDisadvantaged:true}},
+        temporaryItemConsumed:{action:"gainInk",ink:1,usesByLevel:[0,0,1],minimumLevel:3,when:{owner:2,mark:"double-sided-rain-tag"}}
+      }
     },
     {
       id:"black-iron-recycling-voucher",name:"黑铁回收券",rarity:"普通",price:54,
       description:"非 Boss 战第一次跳过卡牌奖励时，额外获得 12 塔币。",
-      acquisition:["reward","shop"],hooks:{rewardClaimed:{operation:"add",value:12,when:{choice:"skip",boss:false}}}
+      acquisition:["start","reward","shop","event"],hooks:{rewardClaimed:{operation:"add",levelValues:[12,16,20],when:{choice:"skip",boss:false}}}
     }
   ].map(definition=>Object.freeze({
-    ...definition,unique:true,maxLevel:1,v027:true,effect:Object.freeze(definition.effect||{}),
+    ...definition,unique:true,maxLevel:3,v027:true,effect:Object.freeze(definition.effect||{}),
     hooks:Object.freeze(definition.hooks),art:Object.freeze({asset:`images/relics/v027/${definition.id}.png`})
   }));
 
@@ -117,44 +138,47 @@
     {
       id:"misaligned-star-nail",name:"错位星钉",rarity:"罕见",price:80,
       description:"每完成 3 种不同类型的路线节点，额外揭示下一列的一个节点；每幕一次。",
-      acquisition:["elite","event"],hooks:{routeNodeComplete:{action:"revealNextNode",differentTypes:3,once:"act"}}
+      acquisition:["event","commission"],hooks:{routeNodeComplete:{action:"revealNextNode",differentTypes:3,revealColumnsByLevel:[1,2,2],canAddEdgeAtLevel:3,once:"floor"},routeGenerated:{action:"markHiddenEdge"}}
     },
     {
       id:"tea-warmth-aftertime",name:"茶温余刻",rarity:"普通",price:57,
-      description:"每次观测第一次选择非整理卡页的休整时，获得 15 塔币。",
-      acquisition:["shop","event"],hooks:{restResolved:{operation:"add",value:15,when:{removedCard:false,first:true}}}
+      description:"每次观测第一次选择非整理卡页的休整时，获得 15 塔币；下一战开局墨水与上限同时提高。",
+      acquisition:["start","shop","event","rest"],hooks:{restResolved:{operation:"add",levelValues:[15,20,20],action:"primeNextBattleInk",inkByLevel:[1,2,2],calibrationDiscountByLevel:[0,0,15],when:{removedCard:false,first:true},once:"observation"},battleStart:{action:"consumePrimedInk"}}
     },
     {
       id:"reverse-price-tag",name:"倒写价签",rarity:"罕见",price:84,
       description:"每个商店的第一件锚印遗珍便宜 20 塔币；购入后本店失效。",
-      acquisition:["elite","event"],hooks:{shopGenerated:{action:"discountFirstArtifact",value:20},shopPurchase:{action:"consumeShopDiscount",when:{itemType:"artifact"}}}
+      acquisition:["elite","event"],hooks:{shopGenerated:{action:"discountFirstArtifact",levelValues:[20,26,30]},shopPurchase:{action:"consumeShopDiscount",calibrationDiscountByLevel:[0,0,10],when:{itemType:"artifact"}}}
     },
     {
       id:"standingless-ticket-stub",name:"无座票根",rarity:"普通",price:55,
-      description:"每次观测第一次在事件中放弃卡牌收益时，获得 1 残页。",
-      acquisition:["shop","event"],hooks:{eventResolved:{operation:"add",value:1,when:{forfeitCard:true,first:true}}}
+      description:"每层第一次放弃事件卡牌收益时获得塔币，本局第一次额外获得残页。",
+      acquisition:["start","event"],hooks:{eventResolved:{action:"forfeitReward",currencyByLevel:[12,16,20],fragment:1,once:"floor",when:{forfeitCard:true}}}
     },
     {
       id:"cold-start-pick",name:"冷启动拨片",rarity:"罕见",price:78,
-      description:"每场战斗初始墨水上限提高 2；第 4 个玩家回合开始时撤销这部分临时上限。",
-      acquisition:["elite","shop"],hooks:{battleSetup:{operation:"add",value:2},turnStart:{operation:"add",value:-2,when:{owner:1,ownerTurn:4}}}
+      description:"初始墨水上限 +2；开局获得 1 墨水并同步再提高 1 墨水上限；校准可延后或取消回收。",
+      acquisition:["elite","shop","boss"],hooks:{battleSetup:{operation:"add",value:2},battleStart:{action:"gainInk",ink:1},turnStart:{action:"revokeTemporaryCap",turnByLevel:[4,5,0],value:-2,when:{owner:1}}}
     },
     {
       id:"frosted-prism",name:"雾面棱镜",rarity:"罕见",price:88,
       description:"观测胜利且完成至少 3 个事件时，额外获得 1 次记忆回想。",
-      acquisition:["elite","event"],hooks:{settlement:{operation:"add",value:1,when:{outcome:"victory",eventsAtLeast3:true}}}
+      acquisition:["narrative","settlement"],hooks:{settlement:{operation:"add",levelValues:[1,2,3],once:"observation",when:{outcome:"victory",eventsAtLeast3:true}}}
     },
     {
       id:"unsigned-plinth",name:"未署名基座",rarity:"罕见",price:90,
-      description:"记录出发时的卡组；若击败 Boss 且全程未增加卡组，额外获得 25 存在锚点。",
-      acquisition:["elite","event"],hooks:{observationStart:{action:"snapshotDeck"},battleEnd:{operation:"add",value:25,when:{boss:true,won:true,deckUnchanged:true}}}
+      description:"记录出发时的卡组；卡组未增加时，开局墨水与上限同时提高；击败 Boss 额外获得存在锚点。",
+      acquisition:["special"],hooks:{observationStart:{action:"snapshotDeck",once:"observation"},battleStart:{action:"gainInk",valueByLevel:[2,3,4],when:{deckUnchanged:true}},rewardClaimed:{operation:"add",levelValues:[8,12,16],when:{choice:"skip",boss:false,deckUnchanged:true}},battleEnd:{operation:"add",levelValues:[25,35,50],when:{boss:true,won:true,deckUnchanged:true}}}
     }
   ].map(definition=>Object.freeze({
-    ...definition,unique:true,maxLevel:1,v028:true,effect:Object.freeze(definition.effect||{}),
+    ...definition,unique:true,maxLevel:3,v028:true,effect:Object.freeze(definition.effect||{}),
     hooks:Object.freeze(definition.hooks),art:Object.freeze({asset:`images/relics/v028/${definition.id}.png`})
   }));
 
-  const artifacts = Object.freeze([...legacyArtifacts,...v027Artifacts,...v028Artifacts]);
+  const artifactDefinitions=[...legacyArtifacts,...v027Artifacts,...v028Artifacts];
+  const artifacts = global.GameArtifactCatalogV031
+    ? global.GameArtifactCatalogV031.build(artifactDefinitions)
+    : Object.freeze(artifactDefinitions);
 
   const genericEventSeeds = [
     ["faded-margin","褪色页边","一段未被塔承认的批注仍在发亮。"],

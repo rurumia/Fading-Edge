@@ -2,13 +2,13 @@
   "use strict";
 
   const RULES=Object.freeze([
-    {id:"enemy-reserve",depth:1,name:"敌方储备",description:"敌方初始墨水提高 2。",conflicts:[]},
+    {id:"enemy-reserve",depth:1,name:"敌方储备",description:"敌方初始墨水与墨水上限提高 2。",conflicts:[]},
     {id:"enemy-cap",depth:2,name:"扩张额度",description:"敌方初始墨水上限提高 2。",conflicts:[]},
     {id:"opening-guard",depth:3,name:"开场防护",description:"敌方初始书灵各获得 1 层护盾。",conflicts:[]},
     {id:"short-record",depth:4,name:"缩短记录",description:"面积结算提前 6 个行动。",conflicts:["long-record"]},
     {id:"player-cap",depth:5,name:"有限容器",description:"玩家初始墨水上限降低 2。",conflicts:["cold-start-pick"]},
     {id:"scarce-items",depth:6,name:"稀薄投影",description:"临时物品基础上限降低 1，最低为 1。",conflicts:["torn-page-counter"]},
-    {id:"enemy-surge",depth:7,name:"敌方增压",description:"敌方额外获得 2 墨水。",conflicts:[]},
+    {id:"enemy-surge",depth:7,name:"敌方增压",description:"敌方额外获得 2 墨水并同步提高 2 墨水上限。",conflicts:[]},
     {id:"dense-rain",depth:8,name:"密集终雨",description:"终雨检验每轮额外公开 1 个落区。",conflicts:["narrative-rain"]},
     {id:"reinforced-spirits",depth:9,name:"强化装订",description:"敌方初始书灵耐久上限与当前耐久提高 1。",conflicts:[]},
     {id:"final-margin",depth:10,name:"最终页边",description:"面积结算再提前 8 个行动。",conflicts:["long-record"]}
@@ -36,13 +36,13 @@
   function applyBattleStart(battle,{log=()=>{}}={}){
     const depth=clampDepth(battle?.challengeDepth);
     if(!battle||!depth)return false;
-    if(depth>=1)battle.enemy.ink+=2;
+    if(depth>=1)global.GameBattleOpeningResourceSystem.grant(battle.enemy,2);
     if(depth>=2)battle.enemy.cap+=2;
     if(depth>=3)battle.units.filter(unit=>!unit.dead&&unit.owner===2).forEach(unit=>unit.shield++);
     if(depth>=4)battle.settlementLimit=Math.max(30,battle.settlementLimit-6);
     if(depth>=5){battle.player.cap=Math.max(2,battle.player.cap-2);battle.player.ink=Math.min(battle.player.ink,battle.player.cap);}
     if(depth>=6)battle.challengeTemporaryItemCap=-1;
-    if(depth>=7)battle.enemy.ink+=2;
+    if(depth>=7)global.GameBattleOpeningResourceSystem.grant(battle.enemy,2);
     if(depth>=9)battle.units.filter(unit=>!unit.dead&&unit.owner===2).forEach(unit=>{unit.maxHp++;unit.hp++;});
     if(depth>=10)battle.settlementLimit=Math.max(30,battle.settlementLimit-8);
     battle.enemy.ink=Math.min(battle.enemy.ink,battle.enemy.cap);

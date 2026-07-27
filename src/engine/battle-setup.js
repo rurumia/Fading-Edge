@@ -23,7 +23,7 @@ function createSide(owner,role,deck,rng){
   const draw=shuffle(deck.map(x=>({...x,id:uid++})),rng);
   return {
     owner,role,ink:RULES.initialInk,cap:RULES.initialCap,
-    draw,hand:[],discard:[],archiveZone:[],skillCd:0,
+    draw,hand:[],discard:[],archiveZone:[],skillCd:0,overclockArchiveCd:0,
     sacrifices:0,spellRefunds:0,landedThisTurn:false,
     skipNext:false,skipTurns:0,playedAggressive:false,bonusPlayAfterSacrifice:false,
     cooledUnitIds:new Set(),coolingProtocolComplete:false
@@ -59,7 +59,10 @@ function startBattle(){
     awaitingFrenzyStep:false,
     isBoss:Boolean(context?.boss),
     isElite:Boolean(context?.elite),
+    isEmergency:Boolean(context?.emergency),
+    combatTier:Math.max(1,Math.min(4,Number(context?.combatTier)||1)),
     enemyEnhancement:context?.enemyEnhancement||null,
+    bossEnhancement:context?.bossEnhancement||null,
     chapterBoss:context?.chapterBoss||null,
     isTraceBoss:Boolean(context?.traceBoss?.active),
     traceBossId:context?.traceBoss?.id||null,
@@ -67,10 +70,14 @@ function startBattle(){
     elitBossId:context?.elitBoss?.id||null,
     challengeDepth:Math.max(0,Math.min(10,Number(context?.challengeDepth)||0)),
     startProtocol:context?.protocol||null,
+    skillAugmentId:context?.skillAugmentId||null,
+    skillArtifact:context?.skillArtifact||null,
+    skillAugmentRuntime:{firstSkillUsed:false,firstRelicSkillUsed:false,firstNormalArchiveContinued:false},
     outerEffects:{...(context?.outerEffects||{})},
     camera:{scale:1,ox:0,oy:0},
     dirty:true
   };
+  GameBattleRelicBridge?.setActiveBattle(B);
   const continuousRegions=GameContinuousRegions.create();
   B.spatial={
     regions:continuousRegions,
@@ -79,15 +86,25 @@ function startBattle(){
   generateWells();
   spawnInitialUnits();
   if(B.isBoss){
-    B.enemy.ink+=10;
+    GameBattleOpeningResourceSystem.grant(B.enemy,10);
     B.units.filter(unit=>unit.owner===2).forEach(unit=>unit.shield++);
-    addLog("Boss规则：敌方初始获得5墨水，三名初始书灵各获得1层护盾。","b");
+    addLog("Boss规则：敌方初始获得 5 墨水并同步提高 5 墨水上限，三名初始书灵各获得 1 层护盾。","b");
+    const tierBonus=Math.max(0,B.combatTier-2);
+    if(tierBonus){
+      GameBattleOpeningResourceSystem.grant(B.enemy,tierBonus*4);
+      B.units.filter(unit=>unit.owner===2).forEach(unit=>{
+        unit.attack=Math.round((unit.attack+tierBonus*.2)*10)/10;
+        unit.maxHp+=tierBonus;unit.hp+=tierBonus;
+      });
+      addLog(`层级 Boss 校正：敌方额外获得 ${tierBonus*2} 墨水并同步提高上限，初始书灵攻击力 +${(tierBonus*.2).toFixed(1)}、耐久 +${tierBonus}。`,"b");
+    }
   }
   GameTraceBossSystem?.applyBattleStart(B,{log:addLog});
   GameElitBossSystem?.applyBattleStart(B,{log:addLog});
   GameChapterBossSystem?.applyBattleStart(B,B.chapterBoss,{log:addLog});
   GameObservationChallengeSystem?.applyBattleStart(B,{log:addLog});
   GameEnemyEnhancementSystem?.applyBattleStart(B,context?.enemyEnhancement,{log:addLog});
+  GameBossChallengeEnhancementSystem?.applyBattleStart(B,context?.bossEnhancement,{log:addLog});
   GameMapItemRuntime.initialize(B);
   const outerEffects=B.outerEffects||{};
   if(outerEffects.narrativeMode){
@@ -97,10 +114,11 @@ function startBattle(){
   if(outerEffects.initialCap)B.player.cap+=outerEffects.initialCap*2;
   const relicCap=GameRelicMechanismSystem?.applyNumber(outerEffects.relicHooks,"battleSetup",0,{owner:1})||0;
   if(relicCap){B.player.cap+=relicCap*2;B.player.relicTemporaryCap=(B.player.relicTemporaryCap||0)+relicCap*2;}
-  if(outerEffects.startInk)B.player.ink=Math.min(B.player.cap,B.player.ink+outerEffects.startInk*2);
+  if(outerEffects.startInk)GameBattleOpeningResourceSystem.grantWhole(B.player,outerEffects.startInk);
   if(outerEffects.openingShield)B.units.filter(unit=>unit.owner===1).forEach(unit=>unit.shield+=outerEffects.openingShield);
+  GameRelicV032Runtime?.applyBattleStart(B,{log:addLog});
   if(outerEffects.initialCap||outerEffects.startInk||outerEffects.openingShield){
-    addLog(`外循环构筑：墨水 +${outerEffects.startInk||0}，上限 +${outerEffects.initialCap||0}，初始护盾 +${outerEffects.openingShield||0}。`,"p");
+    addLog(`外循环构筑：墨水 +${outerEffects.startInk||0}，上限 +${(outerEffects.initialCap||0)+(outerEffects.startInk||0)}，初始护盾 +${outerEffects.openingShield||0}。`,"p");
   }
   drawTo(B.player,5);
   drawTo(B.enemy,5);
@@ -109,7 +127,7 @@ function startBattle(){
   showScreen("battle");
   const protocolPanel=document.getElementById("enemyProtocolPanel");
   if(protocolPanel){
-    const publicRules=[B.enemyEnhancement&&`<b>敌方强化协议 · ${B.enemyEnhancement.name}</b><div>${B.enemyEnhancement.effectText}</div>`,B.chapterBoss&&`<b>角色检验 · ${B.chapterBoss.name}</b><div>${B.chapterBoss.effectText}</div>`].filter(Boolean);
+    const publicRules=[B.enemyEnhancement&&`<b>敌方${B.isEmergency?"紧急":"强化"}协议 · ${B.enemyEnhancement.name}</b><div>${B.enemyEnhancement.effectText}</div>`,B.bossEnhancement&&`<b>Boss 专属强化 · ${B.bossEnhancement.name}</b><div>${B.bossEnhancement.effectText}</div>`,B.chapterBoss&&`<b>角色检验 · ${B.chapterBoss.name}</b><div>${B.chapterBoss.effectText}</div>`].filter(Boolean);
     protocolPanel.hidden=!publicRules.length;
     protocolPanel.innerHTML=publicRules.join("");
   }

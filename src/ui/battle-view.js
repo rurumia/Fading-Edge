@@ -9,6 +9,7 @@ function updateUI(){
   const c=counts();
   const pPct=(c.p/RULES.total*100).toFixed(1);
   const ePct=(c.e/RULES.total*100).toFixed(1);
+  GameTerritoryProgressView.render(document.getElementById("territoryProgress"),c,B.round);
 
   document.getElementById("playerHud").innerHTML=
     `<div class="hud-character">
@@ -71,7 +72,8 @@ function renderHand(){
     const canPlayAfterSacrifice=B.player.sacrifices===0||B.player.bonusPlayAfterSacrifice;
     const playable=B.player.ink>=d.cost&&!B.busy&&B.current===1&&canPlayAfterSacrifice&&
       !skillHandMode&&!archiveTargetMode&&!mapItemChoiceMode;
-    const archiveCandidate=skillHandMode&&!B.busy&&B.current===1;
+    const overclockMode=skillHandMode&&B.selected?.archiveMode==="overclock";
+    const archiveCandidate=skillHandMode&&!B.busy&&B.current===1&&(!overclockMode||B.player.ink>=GameRoleSkillAugmentationSystem.overclockCost(d.cost));
     const el=document.createElement("div");
     el.className=`game-card role-${d.role} hand-card ${playable||archiveCandidate?"":"unplayable"} ${archiveCandidate?"archive-candidate":""} ${B.selected?.inst===inst?"selected":""}`;
     el.innerHTML=cardBody(d,{
@@ -79,7 +81,7 @@ function renderHand(){
         <div class="priority">${inst.priority}</div>
         `,
       actions:`<div class="hand-actions">
-        <button ${skillHandMode?`onclick="selectSkillHandCard(${inst.id})"`:`${!playable?"disabled":""} onclick="selectCard(${inst.id})"`}>${skillHandMode?"归档":"使用"}</button>
+        <button ${archiveCandidate?`onclick="selectSkillHandCard(${inst.id})"`:skillHandMode?"disabled":`${!playable?"disabled":""} onclick="selectCard(${inst.id})"`}>${skillHandMode?(overclockMode?"超频归档":"归档"):"使用"}</button>
         <button ${B.busy||B.current!==1||inst.protected||B.player.sacrifices>=2&&!(B.player.freeSacrifices>0)||
           skillHandMode||archiveTargetMode||mapItemChoiceMode?"disabled":""}
           onclick="sacrificeCard(${inst.id})">牺牲</button>
@@ -106,13 +108,23 @@ function renderHand(){
 function renderSkill(){
   const s=B.player;
   const skill=roleDef(s.role).skill;
+  const augment=GameRoleSkillAugmentationSystem.definition(B.skillAugmentId);
+  const relicLevel=GameRoleSkillAugmentationSystem.artifactLevel(B,s.role);
+  const cooldown=GameRoleSkillAugmentationSystem.skillCooldown(B,s.role,skill.cooldown);
   const noSkillTarget=skill.target==="hand"&&!s.hand.length;
+  const overclock=GameRoleSkillAugmentationSystem.active(B,"20735-overclock-bypass");
+  const overclockCd=Math.max(0,Number(s.overclockArchiveCd)||0);
+  const canOverclock=GameRoleSkillAugmentationSystem.overclockReady(B,s)&&
+    s.hand.some(instance=>s.ink>=GameRoleSkillAugmentationSystem.overclockCost(getDef(instance).cost));
   document.getElementById("skillPanel").innerHTML=`
     <h3>${ROLE_NAME[s.role]} · ${skill.name}</h3>
     <button onclick="useSkill()" ${B.busy||B.current!==1||s.skillCd>0||s.sacrifices>0||
       B.selected?.kind?.startsWith("mapItem")||noSkillTarget?"disabled":""}>使用技能</button>
+    ${overclock?`<button onclick="useOverclockArchive()" ${B.busy||B.current!==1||s.sacrifices>0||!canOverclock?"disabled":""}>${overclockCd>0?`超频归档 · 冷却 ${overclockCd}`:"超频归档"}</button>`:""}
     <p class="small">${skill.description}</p>
-    <p>${skill.cooldown?`冷却：${s.skillCd}`:"无冷却 · 消耗本回合行动"}</p>
+    <p class="skill-augment-battle"><b>${augment?.name||"标准技能"}</b><span>${augment?.description||"使用角色技能的基础规则。"}</span></p>
+    ${relicLevel?`<p class="small">技能遗珍：${"I".repeat(relicLevel)}级</p>`:""}
+    <p>${cooldown?`冷却：${s.skillCd}`:"无冷却 · 消耗本回合行动"}</p>
   `;
 }
 
@@ -195,14 +207,24 @@ function addLog(text,type="s"){
   log.appendChild(d);log.scrollTop=log.scrollHeight;
 }
 
-function pauseMenu(){
+let pausedBattleWasBusy=false;
+
+function pauseMenu(preserveBusyState=false){
   if(!B||B.ended)return;
-  const oldBusy=B.busy;
+  if(!preserveBusyState)pausedBattleWasBusy=B.busy;
   B.busy=true;updateUI();
+  const canSettleObservation=typeof outerRunState!=="undefined"&&outerRunState?.phase==="battle";
   openModal(`
     <h1>游戏暂停</h1>
-    <button onclick="B.busy=${oldBusy};closeModal();updateUI()">继续</button>
-    <button onclick="closeModal();B.ended=true;showScreen('menu')">放弃战斗并返回主菜单</button>
+    <p>${canSettleObservation?"可继续当前战斗，或提前收束本次观测并按当前进度结算。":"可继续当前战斗。"}</p>
+    <div class="modal-actions"><button onclick="resumeBattleFromPause()">继续战斗</button>
+    ${canSettleObservation?`<button class="danger-command" onclick="openRunAbandonConfirmation('battle')">结束观测并结算回塔</button>`:""}</div>
   `);
+}
+
+function resumeBattleFromPause(){
+  if(!B)return;
+  B.busy=pausedBattleWasBusy;
+  closeModal();updateUI();
 }
 

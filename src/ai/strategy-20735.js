@@ -21,9 +21,15 @@
       if(def.name==="超维归档：奇点")synergy=context.side.discard.length>=2?8:-8;
       return [tier[def.name]||3,synergy,-def.cost];
     },
-    targetScore({def, target, context}) {
-      if(def.name==="区域净化协议")return [context.verticalControl(target,context.owner===1?2:1,10)];
-      if(def.name==="防御矩阵")return [-context.distanceToEnemy(target),context.targetFriendly(target)?1:0];
+    targetScore({def, target, play, context}) {
+      if(def.name==="区域净化协议")return GameAreaPurgeTargeting.scoreArray(
+        play?.purgeMetrics||GameAreaPurgeTargeting.evaluate(context.owner,target)
+      );
+      if(def.name==="防御矩阵"){
+        const wellDistance=context.distanceToWells(target,context.contestedWells);
+        return [-context.distanceToEnemy(target)+Math.max(0,6-wellDistance)*1.5,
+          context.targetFriendly(target)?1:0];
+      }
       if(def.target==="summon"){
         const droneDistance=context.distanceToFriendlyTag(target,"无人机");
         const enemyDistance=context.distanceToEnemy(target);

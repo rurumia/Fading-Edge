@@ -28,12 +28,12 @@
   }
   function nextInterval(rng,battle){
     const base=3+Math.floor(rng()*3);
-    return Math.max(1,Math.round(hookNumber(battle,"temporaryItemSchedule",base,{round:battle?.round||0})));
+    return Math.max(1,Math.round(hookNumber(battle,"temporaryItemSchedule",base,{round:battle?.round||0})+(Number(battle?.emergencyItemSchedule)||0)));
   }
 
   function initialize(battle,rng=battle.rng,context={}){
     battle.temporaryItems=[];
-    battle.mapItemState={sequence:1,activeCap:activeCap(battle),nextSpawnRound:battle.round+nextInterval(rng,battle),waitingForSlot:false,pendingReplacement:false,randomSpawnCount:0,claimSpeedUsed:false};
+    battle.mapItemState={sequence:1,activeCap:activeCap(battle),nextSpawnRound:battle.round+nextInterval(rng,battle),waitingForSlot:false,pendingReplacement:false,randomSpawnCount:0,claimUses:{},consumedUses:{}};
     [battle.player,battle.enemy].forEach(side=>{
       side.mapItemChoices=[];
       side.pendingRecyclerSacrifices=0;
@@ -82,13 +82,15 @@
     }).sort((left,right)=>left.score-right.score||left.cell.r-right.cell.r||left.cell.c-right.cell.c)[0]?.cell||null;
   }
 
-  function createItem(battle,definition,cell,{required=REQUIRED_ROUNDS}={}){
+  function createItem(battle,definition,cell,options={}){
     if(!definition||!cell)return null;
+    const required=global.GameRelicMechanismSystem?.levelValue(options,"required")||options.required||REQUIRED_ROUNDS;
     const item={
       id:`temporary-item-${battle.mapItemState.sequence++}`,
       typeId:definition.id,cell,spawnRound:battle.round,
       claimantUnitId:null,claimOwner:0,progress:0,
-      required:Math.max(1,Math.round(Number(required)||REQUIRED_ROUNDS))
+      required:Math.max(1,Math.round(Number(required)||REQUIRED_ROUNDS)),
+      mark:options.mark||null,sourceRelicId:options.sourceId||null
     };
     cell.mapItem=item;
     battle.temporaryItems.push(item);
@@ -139,7 +141,7 @@
     const replacing=Boolean(battle.mapItemState.pendingReplacement);
     const baseCount=replacing?1:spawnCount(playerArea,enemyArea,total);
     const modifiedCount=Math.max(0,Math.round(hookNumber(battle,"temporaryItemCount",baseCount,{
-      round:battle.round,playerArea,enemyArea,boss:Boolean(battle.isBoss),elite:Boolean(battle.isElite)
+      round:battle.round,playerArea,enemyArea,boss:Boolean(battle.isBoss),elite:Boolean(battle.isElite),firstRandomSpawn:!battle.mapItemState.randomSpawnCount
     })));
     const count=Math.min(remaining,replacing?1:modifiedCount);
     const advantageOwner=playerArea===enemyArea?0:playerArea>enemyArea?1:2;
@@ -156,16 +158,17 @@
     const definitions=[...pool];
     const fixedTypes=hookEntries(battle,"temporaryItemPool",spawnContext)
       .filter(rule=>rule.once!=="battle"||!battle.mapItemState.randomSpawnCount)
-      .flatMap(rule=>Array.from({length:Math.max(0,Math.round(Number(rule.fixedCount)||0))},()=>rule.fixedTypeId)).filter(Boolean);
+      .flatMap(rule=>Array.from({length:Math.max(0,Math.round(Number(rule.fixedCount)||0))},()=>({typeId:rule.fixedTypeId,mark:rule.mark,sourceId:rule.sourceId}))).filter(item=>item.typeId);
     const created=[];
     for(let index=0;index<halfOwners.length;index++){
       const halfOwner=halfOwners[index];
       const placement=placementRules.find(rule=>rule.applyTo==="all"||index===0)?.position||null;
       const cell=spawnCell(battle,halfOwner,advantageOwner,rng,distance,placement);
       if(!cell)continue;
-      const fixed=BY_ID.get(fixedTypes.shift());
+      const fixedSpec=fixedTypes.shift(),fixed=BY_ID.get(fixedSpec?.typeId);
       const definition=fixed||definitions.splice(Math.floor(rng()*definitions.length),1)[0]||pool[Math.floor(rng()*pool.length)];
-      const item=createItem(battle,definition,cell);
+      const placementRule=placementRules.find(rule=>rule.applyTo==="all"||index===0);
+      const item=createItem(battle,definition,cell,fixedSpec||{mark:placementRule?.mark,sourceId:placementRule?.sourceId});
       if(item)created.push(item);
     }
     battle.mapItemState.pendingReplacement=false;
@@ -199,12 +202,19 @@
       if(item.claimantUnitId===claimant.id)item.progress++;
       else{
         item.claimantUnitId=claimant.id;item.claimOwner=claimant.owner;item.progress=1;
-        if(!battle.mapItemState?.claimSpeedUsed){
-          const rules=hookEntries(battle,"temporaryItemClaim",{phase:"begin",typeId:item.typeId,owner:claimant.owner});
+        {
+          const territory=battle.spatial?.paint?.measure?.()||{player:0,enemy:0};
+          const rules=hookEntries(battle,"temporaryItemClaim",{phase:"begin",typeId:item.typeId,owner:claimant.owner,
+            mark:item.mark,markedBy:item.mark,playerDisadvantaged:territory.player<territory.enemy});
           for(const rule of rules){
             if(rule.action!=="reduceRequired")continue;
-            item.required=Math.max(Number(rule.min)||1,item.required+(Number(rule.value)||0));
-            battle.mapItemState.claimSpeedUsed=true;
+            if(rule.mark&&item.mark!==rule.mark)continue;
+            const used=battle.mapItemState.claimUses[rule.sourceId]||0;
+            const limit=Math.max(0,Math.round(global.GameRelicMechanismSystem?.levelValue(rule,"uses")||1));
+            if(used>=limit)continue;
+            const minimum=global.GameRelicMechanismSystem?.levelValue(rule,"min")||rule.min||1;
+            item.required=Math.max(Number(minimum)||1,item.required+(Number(rule.value)||0));
+            battle.mapItemState.claimUses[rule.sourceId]=used+1;
             break;
           }
         }

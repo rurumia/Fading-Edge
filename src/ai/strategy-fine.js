@@ -27,7 +27,10 @@
         const crystal=context.targetInRegion("crystal",target)?4:0;
         return [def.type.includes("资源")?safe:-safe,crystal];
       }
-      if(def.target==="own")return [target?.hp<target?.maxHp?3:0,target?.shield||0];
+      if(def.target==="own"){
+        const missing=Math.max(0,(target?.maxHp||0)-(target?.hp||0));
+        return [missing*2+(target?.resource?2:0),context.unitValue(target)];
+      }
       return [0];
     },
     keepScore({def, context}) {

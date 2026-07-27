@@ -60,6 +60,7 @@ function renderDeck(){
     root.appendChild(el);
   });
   if(typeof renderProtocolSelection==="function")renderProtocolSelection();
+  if(typeof renderSkillAugmentSelection==="function")renderSkillAugmentSelection("deckSkillAugmentOptions");
 }
 
 function moveDeck(i,d){
@@ -84,6 +85,7 @@ function toggleProtect(i){
 
 function showCardDetail(name){
   const d=CARD_MAP.get(name);
+  const stats=resolvedCardStats(d);
   openModal(`
     <div class="card-detail-layout">
       ${cardVisual(d,{className:"card-detail-preview"})}
@@ -92,7 +94,7 @@ function showCardDetail(name){
         <p><b>${ROLE_NAME[d.role]} · ${d.type}</b></p>
         <p>费用：${formatInk(d.cost)} 墨水</p>
         <p>${d.text}</p>
-        ${d.stats?`<p>攻击 ${d.stats.attack} · 耐久 ${d.stats.hp} · 移动 ${d.stats.move} · 涂色 ${d.stats.paint}</p>`:""}
+        ${stats?`<p>攻击 ${stats.attack} · 耐久 ${stats.hp} · 移动 ${stats.move} · 涂色 ${stats.paint}</p>`:""}
         ${d.target==="summon"?`<p>默认行动：${GameSpiritActionStrategies.definition(d.stats?.ai||"avoid").name}。${GameSpiritActionStrategies.definition(d.stats?.ai||"avoid").description}</p>`:""}
         <p>${d.keywords.map(x=>`<span class="badge">${x}</span>`).join("")}</p>
         <button onclick="closeModal()">关闭</button>
@@ -140,11 +142,14 @@ function chooseOpponent(role){
 function previewEnemy(){
   const role=opponentRole(run.role);
   const enhancement=typeof outerRunState!=="undefined"&&outerRunState
-    ?GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState)):null;
+    ?GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState),GameOuterLoopSystem.isEmergencyBattle(outerRunState)):null;
+  const bossEnhancement=typeof outerRunState!=="undefined"&&outerRunState
+    ?GameBossChallengeEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isBossBattle(outerRunState)):null;
   openModal(`
     <h1>敌人：${ROLE_NAME[role]}</h1>
     <p>敌人使用所选角色的完整起始卡组与角色技能。</p>
     ${enhancement?`<section class="enemy-enhancement-detail"><b>强化协议 · ${enhancement.name}</b><span>${enhancement.effectText}</span></section>`:""}
+    ${bossEnhancement?`<section class="enemy-enhancement-detail"><b>Boss 专属强化 · ${bossEnhancement.name}</b><span>${bossEnhancement.effectText}</span></section>`:""}
     <div style="columns:2">${CARDS[role].map(x=>`<p>• ${x.name}（${formatInk(x.cost)}）</p>`).join("")}</div>
     <button onclick="closeModal()">关闭</button>
   `);

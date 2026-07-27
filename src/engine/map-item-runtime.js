@@ -11,8 +11,15 @@
     },
     afterUnitAct({unit,api}){
       const enemy=api.enemyOwner(unit.owner);
-      api.cellsInRadius(unit,1).filter(cell=>cell.owner===enemy)
-        .forEach(cell=>api.neutralize(cell,{source:"map-item",unit}));
+      const cleared=api.cellsInRadius(unit,1).filter(cell=>cell.owner===enemy);
+      cleared.forEach(cell=>api.neutralize(cell,{source:"map-item",unit}));
+      if(unit.relicClearThreshold&&!unit.relicClearRewarded){
+        unit.relicCleared=(unit.relicCleared||0)+cleared.length;
+        if(unit.relicCleared>=unit.relicClearThreshold){
+          unit.relicClearRewarded=true;
+          if(unit.relicClearInk)api.gainInk(unit.owner,unit.relicClearInk,"褪笼铜钥");
+        }
+      }
     }
   });
 
@@ -22,7 +29,7 @@
       boss:Boolean(battle.isBoss),elite:Boolean(battle.isElite)
     })){
       if(entry.action==="spawnNeutralBeast")releaseBeast(entry.owner==="enemy"?2:1,{
-        minEnemyDistance:battle.isBoss?Math.max(0,Number(entry.bossEnemyDistance)||0):0
+        minEnemyDistance:battle.isBoss?Math.max(0,Number(entry.bossEnemyDistance)||0):0,relicEntry:entry
       });
     }
     return state;
@@ -40,7 +47,7 @@
       roll:B.rng()})).sort((left,right)=>right.coverage-left.coverage||left.roll-right.roll)[0]?.cell||null;
   }
 
-  function releaseBeast(owner,{minEnemyDistance=0}={}){
+  function releaseBeast(owner,{minEnemyDistance=0,relicEntry=null}={}){
     const enemy=enemyOf(owner);
     const enemyUnits=B.units.filter(unit=>!unit.dead&&unit.owner===enemy);
     const candidates=B.cells.filter(cell=>(enemy===1?cell.c<30:cell.c>=30)&&
@@ -54,7 +61,15 @@
     const beast=summonUnit(owner,"游荡墨兽",target,{attack:0,hp:15,move:2,paint:1,ai:"expand"},{
       allowAnyHalf:true,resource:false,tags:["中立","猛兽"],effectId:BEAST_EFFECT_ID
     });
-    if(beast){beast.neutralBeast=true;beast.mapSpriteFrame=GameMapItemSystem.beastFrame}
+    if(beast){
+      beast.neutralBeast=true;beast.mapSpriteFrame=GameMapItemSystem.beastFrame;
+      if(relicEntry){
+        beast.relicSourceId=relicEntry.sourceId;
+        beast.shield+=Math.max(0,Number(GameRelicMechanismSystem.levelValue(relicEntry,"shield"))||0);
+        beast.relicClearThreshold=Math.max(0,Number(GameRelicMechanismSystem.levelValue(relicEntry,"clearThreshold"))||0);
+        beast.relicClearInk=Math.max(0,Number(GameRelicMechanismSystem.levelValue(relicEntry,"ink"))||0);
+      }
+    }
     return beast;
   }
 
@@ -80,11 +95,35 @@
       case "weapon-module":unit.attack+=2;unit.maxHp+=3;unit.hp+=3;break;
       case "shelter-umbrella":unit.shield+=3;break;
       case "warp-beacon":addChoice(unit.owner,{kind:"warp",unitId:unit.id,itemName:definition.name});break;
-      case "copier":addChoice(unit.owner,{kind:"copy",itemName:definition.name});break;
+      case "copier":addChoice(unit.owner,{kind:"copy",itemName:definition.name,sourceMark:item.mark});break;
       case "release-beast":releaseBeast(unit.owner);break;
     }
     addLog(`${ownerName(unit.owner)}的「${unit.name}」激活了临时物品「${definition.name}」。`,unit.owner===1?"p":"e");
+    resolveConsumedRelics(item,unit);
+    B.mapItemState.consumedCount=(B.mapItemState.consumedCount||0)+1;
     B.dirty=true;
+  }
+
+  function resolveConsumedRelics(item,unit){
+    const context={typeId:item.typeId,owner:unit.owner,mark:item.mark,round:B.round,battleKey:String(B.seed)};
+    const hooks=GameRelicMechanismSystem.entries(B.outerEffects?.relicHooks,"temporaryItemConsumed",context);
+    for(const entry of hooks){
+      const used=B.mapItemState.consumedUses[entry.sourceId]||0;
+      const limit=Math.max(0,Math.round(GameRelicMechanismSystem.levelValue(entry,"uses")||1));
+      if(used>=limit)continue;
+      if(entry.action==="gainInk"){
+        const recipient=entry.owner===1?1:entry.owner===2?2:unit.owner===2&&entry.sourceId==="double-sided-rain-tag"?1:unit.owner;
+        const ink=Math.max(0,Number(GameRelicMechanismSystem.levelValue(entry,"ink"))||0);
+        if(ink)GAME_API.gainInk(recipient,ink,GameOuterLoopContent?.artifactFor(entry.sourceId)?.name||"锚印遗珍");
+      }
+      if(entry.action==="setNextInterval")B.mapItemState.nextSpawnRound=B.round+Math.max(1,Number(entry.interval)||1);
+      const delta=Number(GameRelicMechanismSystem.levelValue(entry,"nextIntervalDelta"))||0;
+      if(delta&&Number.isFinite(B.mapItemState.nextSpawnRound))B.mapItemState.nextSpawnRound=Math.max(B.round+1,B.mapItemState.nextSpawnRound+delta);
+      B.mapItemState.consumedUses[entry.sourceId]=used+1;
+    }
+    GameRelicMechanismSystem.commitHook(B,B.outerEffects?.relicHooks,"temporaryItemConsumed",{
+      transactionId:`battle:${B.seed}:item:${item.id}:consumed`,context
+    });
   }
 
   function endRound(){
@@ -118,6 +157,7 @@
     const copy=makeInstance(entry.def,entry.instance?.order??entry.index);
     copy.priority=entry.instance?.priority??entry.index%10;
     copy.temporary=true;
+    copy.copySource=s.mapItemChoices?.[0]?.sourceMark||null;
     s.draw.push(copy);
     addLog(`${ownerName(s.owner)}的复印机将「${entry.def.name}」复制到牌堆顶。`,s.owner===1?"p":"e");
     return true;

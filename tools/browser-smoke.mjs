@@ -110,10 +110,25 @@ try {
     spatialSkills:GameSpatialEffectProfiles.skills().length,
     brushProfiles:GameBrushProfiles.all().length,
     relicMechanismHooks:GameRelicMechanismSystem.HOOKS.length,
+    bossEnhancements:GameBossChallengeEnhancementSystem.ENHANCEMENTS.length,
+    settlementCaps:{
+      base:GameRunSettlementScoreSystem.score({challengeDepth:0,battleHistory:[]}).maxAnchors,
+      deepest:GameRunSettlementScoreSystem.score({challengeDepth:10,battleHistory:[]}).maxAnchors
+    },
     foundationChapters:GameTowerFoundationContent.chapters.length,
     motionTypes:GameBrushMotion.types,
     physicalSpineBundles:Object.keys(GameSpineAssets).length,
-    missingSpatialCards:Object.values(CARDS).flat().filter(card=>!GameSpatialEffectProfiles.get(card.name)).map(card=>card.name)
+    missingSpatialCards:Object.values(CARDS).flat().filter(card=>!GameSpatialEffectProfiles.get(card.name)).map(card=>card.name),
+    resourceSpiritStats:(()=>{
+      const resources=Object.values(CARDS).flat().filter(card=>card.type==="资源书灵");
+      const complete=resources.every(card=>["attack","hp","move","paint"].every(key=>Number.isFinite(resolvedCardStats(card)?.[key])));
+      const rendered=Object.fromEntries(["sina","fine"].map(role=>{
+        chooseRole(role);
+        const cards=[...document.querySelectorAll("#deckList .deck-item")].filter(item=>item.querySelector(".card-meta span:first-child")?.textContent==="资源书灵");
+        return [role,cards.length===4&&cards.every(item=>item.querySelectorAll(".card-footer .card-stat").length===4)];
+      }));
+      return {count:resources.length,complete,rendered};
+    })()
   })`);
 
   await client.evaluate(`showScreen("roles")`);
@@ -124,6 +139,28 @@ try {
     const text=document.getElementById("roleGrid").textContent;
     return !/角色技能|冷却|汐露砥|第三脑|三周目|创世引擎/.test(text)&&
       [...document.querySelectorAll("#roleGrid .role-card")].every(card=>card.querySelector("h2")&&card.querySelector("button"));
+  })()`);
+  registration.artifactInspectorIcons = await client.evaluate(`(()=>{
+    const target=document.createElement("button");
+    target.dataset.artifactLevel="1";
+    document.body.appendChild(target);
+    const inspect=id=>{
+      target.dataset.artifactId=id;
+      GameArtifactInspectorView.show(target);
+      const art=document.querySelector("#artifactInspector .artifact-inspector-art");
+      return {id,background:getComputedStyle(art).backgroundImage,atlas:art.classList.contains("atlas")};
+    };
+    const result=[inspect("thread-compass"),inspect("echoing-pen-tongue")];
+    GameArtifactInspectorView.hide();target.remove();return result;
+  })()`);
+  registration.delegatedArtifactHover = await client.evaluate(`(()=>{
+    const target=document.createElement("button");
+    target.dataset.artifactId="shed-cage-key";target.dataset.artifactLevel="1";
+    target.setAttribute("aria-disabled","true");document.body.appendChild(target);
+    target.dispatchEvent(new MouseEvent("pointerover",{clientX:20,clientY:20,bubbles:true}));
+    const inspector=document.getElementById("artifactInspector");
+    const result={visible:!inspector.hidden,title:inspector.querySelector("h2")?.textContent||"",levels:inspector.querySelectorAll(".artifact-inspector-levels section").length};
+    target.dispatchEvent(new MouseEvent("pointerout",{bubbles:true}));target.remove();return result;
   })()`);
   const spineRuntime = await client.evaluate(`(async()=>{
     const canvas=document.createElement("canvas");
@@ -176,6 +213,10 @@ try {
 
   const alisaUi = await client.evaluate(`(()=>{
     chooseRole("alisa");
+    profileState.facilities.aetherRefinery=3;
+    profileState.facilities.inkWorkshop=3;
+    renderDeck();
+    selectRoleSkillAugment("alisa-barbed-thread");
     const configurableIndex=run.decks.alisa.findIndex(instance=>getDef(instance)?.target==="summon");
     const strategyCount=GameSpiritActionStrategies.options().length;
     setActionLogic(configurableIndex,"item");
@@ -191,6 +232,8 @@ try {
       strategyCount,
       actionControls:document.querySelectorAll("#deckList .action-logic-control").length,
       descriptions:[...document.querySelectorAll("#deckList .action-logic-control small")].every(element=>element.textContent.trim().length>=10),
+      skillOptions:document.querySelectorAll("#deckSkillAugmentOptions .skill-augment-option").length,
+      selectedSkill:document.querySelector("#deckSkillAugmentOptions .skill-augment-option.selected b")?.textContent||"",
       configured:run.decks.alisa[configurableIndex].actionLogic==="item",
       restored:restored[configurableIndex].actionLogic==="item"
     };
@@ -207,10 +250,39 @@ try {
     newGameButton:[...document.querySelectorAll("#menu button")].some(button=>button.textContent.includes("从头开始"))
     ,namesOnlyRooms:!/(汐露砥|第三脑|防御主管|三周目|创世引擎)/.test(document.getElementById("hallRoomSummary").textContent)
     ,observationStart:document.getElementById("hallStartButton").textContent.includes("开始本次观测")
+    ,skillOptions:document.querySelectorAll("#hallSkillAugmentOptions .skill-augment-option").length
+    ,selectedSkill:document.querySelector("#hallSkillAugmentOptions .skill-augment-option.selected b")?.textContent||""
     ,startButtonHeight:document.getElementById("hallStartButton").getBoundingClientRect().height
+    ,developerPanel:(()=>{
+      const button=document.getElementById("developerResourceButton");
+      const snapshot=JSON.parse(JSON.stringify(profileState));
+      const before={anchors:profileState.resources.anchors,memories:profileState.memories.fine,
+        research:profileState.resources.research,fragments:profileState.resources.fragments};
+      openDeveloperResourcePanel();
+      const modal=document.getElementById("modal");
+      const result={button:Boolean(button),inputs:modal.querySelectorAll('.developer-resource-grid input[type="number"]').length,
+        roles:modal.querySelectorAll("#developerMemoryRole option").length,
+        grant:[...modal.querySelectorAll("button")].some(item=>item.textContent.includes("发放资源"))};
+      document.getElementById("developerAnchors").value=3;
+      document.getElementById("developerMemories").value=2;
+      document.getElementById("developerResearch").value=4;
+      document.getElementById("developerFragments").value=5;
+      document.getElementById("developerMemoryRole").value="fine";
+      result.applied=grantDeveloperResources();
+      result.delta=profileState.resources.anchors-before.anchors===3&&profileState.memories.fine-before.memories===2&&
+        profileState.resources.research-before.research===4&&profileState.resources.fragments-before.fragments===5;
+      result.persisted=JSON.parse(localStorage.getItem(OUTER_PROFILE_KEY)).resources.anchors===profileState.resources.anchors;
+      result.feedback=modal.textContent.includes("已写入");
+      profileState=GameOuterLoopSystem.normalizeProfile(snapshot,ROLE_IDS);persistOuterLoop();renderMageHall();
+      closeModal();return result;
+    })()
   })`);
-  alisaUi.formalArchive=await client.evaluate(`(()=>{
+  alisaUi.formalArchive=await client.evaluate(`(async()=>{
     openFormalArchive("codex");
+    const artifactAssets=[...new Set(OUTER_CONTENT.artifacts.map(item=>item.art?.asset||item.art?.sheet).filter(Boolean))];
+    const artworkLoaded=(await Promise.all(artifactAssets.map(src=>new Promise(resolve=>{
+      const image=new Image();image.onload=()=>resolve(true);image.onerror=()=>resolve(false);image.src=src;
+    })))).every(Boolean);
     const result={
       open:Boolean(document.querySelector(".formal-archive")),
       tabs:document.querySelectorAll(".formal-archive-tabs button").length,
@@ -218,6 +290,7 @@ try {
       cards:document.querySelectorAll(".codex-card-grid section").length,
       events:document.querySelectorAll(".codex-event-grid section").length,
       artifacts:document.querySelectorAll(".codex-artifact-grid section").length,
+      artworkLoaded,
       expected:{roles:ROLE_IDS.length,cards:Object.values(CARDS).flat().length,events:OUTER_EVENTS.length,artifacts:OUTER_CONTENT.artifacts.length}
     };
     closeModal();return result;
@@ -263,26 +336,61 @@ try {
   await screenshot(client, ".tmp-v025-hall-mobile.png");
   await client.send("Emulation.clearDeviceMetricsOverride");
   await delay(120);
-  alisaUi.route=await client.evaluate(`startRogueRun();({
+  await client.evaluate(`startRogueRun()`);
+  await delay(180);
+  alisaUi.anchorReward=await client.evaluate(`({
     screen:document.querySelector(".screen.active").id,
+    candidates:document.querySelectorAll("#anchorRewardChoices > [data-artifact-id]").length,
+    canLeave:[...document.querySelectorAll("#anchorRewardChoices button")].some(button=>button.textContent.includes("离开")),
+    lockedSkillAugment:outerRunState.skillAugmentId
+  })`);
+  await client.evaluate(`claimAnchorReward(outerRunState.anchorReward.candidates[0])`);
+  await delay(120);
+  alisaUi.route=await client.evaluate(`({
+    screen:document.querySelector(".screen.active").id,
+    schema:outerRunState.route.schemaVersion,
+    floor:GameRunRouteSystem.currentFloor(outerRunState.route).id,
     columns:document.querySelectorAll("#routeMap .route-column").length,
     nodes:document.querySelectorAll("#routeMap .route-node").length,
     available:document.querySelectorAll("#routeMap .route-node.available").length,
+    edges:document.querySelectorAll("#routeMap .route-edge").length,
     routeValid:GameRunRouteSystem.validate(outerRunState.route).valid,
     background:getComputedStyle(document.getElementById("routeScreen")).backgroundImage,
     horizontalRoute:document.getElementById("routeMap").scrollWidth>document.getElementById("routeMap").clientWidth,
-    nodeTextFits:[...document.querySelectorAll("#routeMap .route-node")].every(node=>node.scrollHeight<=node.clientHeight+1&&node.scrollWidth<=node.clientWidth+1)
+    nodeTextFits:[...document.querySelectorAll("#routeMap .route-node")].every(node=>node.scrollHeight<=node.clientHeight+1&&node.scrollWidth<=node.clientWidth+1),
+    resourceChips:document.querySelectorAll("#runLoadoutDock .run-resource-chip").length,
+    resourceIcons:[...document.querySelectorAll("#runLoadoutDock .run-resource-icon")].every(icon=>icon.complete&&icon.naturalWidth===256),
+    resourceHelp:(()=>{const chip=document.querySelector('[data-run-resource="anchors"]');GameRunResourceView.show(chip);const view=document.getElementById("runResourceInspector");const valid=!view.hidden&&view.textContent.includes("单局最多 400");GameRunResourceView.hide();return valid})(),
+    abandonControl:(()=>{
+      const button=[...document.querySelectorAll("#routeScreen button")].find(item=>item.textContent.includes("结束观测并回塔"));
+      const phaseBefore=outerRunState.phase;
+      const opened=openRunAbandonConfirmation("route");
+      const modal=document.getElementById("modal");
+      const result={
+        button:Boolean(button),opened,
+        confirmation:modal.textContent.includes("按当前记录结束本次观测")&&
+          [...modal.querySelectorAll("button")].some(item=>item.textContent.includes("确认结束并结算")),
+        phaseUnchanged:outerRunState.phase===phaseBefore
+      };
+      closeModal();return result;
+    })()
   })`);
   await screenshot(client, ".tmp-v022-route.png");
   await client.send("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+  await client.evaluate(`renderRouteMap()`);
   await delay(180);
   alisaUi.routeMobile=await client.evaluate(`(()=>{
     const shell=document.querySelector("#routeScreen .route-shell");
     const map=document.getElementById("routeMap");
     const nodes=[...map.querySelectorAll(".route-node")];
     const rect=shell.getBoundingClientRect();
+    const screen=document.getElementById("routeScreen");
+    const title=document.getElementById("routeActTitle").getBoundingClientRect();
+    const dock=document.querySelector(".run-loadout-dock").getBoundingClientRect();
     return {
       viewport:[innerWidth,innerHeight],
+      scroll:{window:scrollY,screen:screen.scrollTop,shell:shell.scrollTop,titleTop:title.top,dockBottom:dock.bottom},
+      topVisible:title.top>=dock.bottom,
       shellInside:rect.left>=0&&rect.right<=innerWidth,
       horizontalRoute:map.scrollWidth>map.clientWidth,
       nodeTextFits:nodes.every(node=>node.scrollHeight<=node.clientHeight+1&&node.scrollWidth<=node.clientWidth+1),
@@ -298,38 +406,86 @@ try {
     includesAlisa:document.getElementById("opponentGrid").textContent.includes("阿丽莎")
   })`);
   await screenshot(client, ".tmp-v022-room.png");
-  alisaUi.v025Surfaces=await client.evaluate(`(()=>{
+  alisaUi.v025Surfaces=await client.evaluate(`(async()=>{
     outerRunState.phase="shop";outerRunState.currency=500;outerRunState.shopStock=null;renderOuterShop();
     const shop={screen:document.querySelector(".screen.active").id,cards:document.querySelectorAll("#shopCards .shop-card").length,artifacts:document.querySelectorAll("#shopArtifacts .artifact-offer").length};
     outerRunState.phase="rest";renderOuterRest();
     const rest={screen:document.querySelector(".screen.active").id,choices:document.querySelectorAll("#restChoices .choice-row").length};
+    outerRunState.phase="event";renderOuterEvent();
+    const event={screen:document.querySelector(".screen.active").id,
+      canLeave:[...document.querySelectorAll("#eventChoices button")].some(button=>button.textContent.includes("离开"))};
+    const artifactEvent=OUTER_CONTENT.genericEvents[0];
+    openEventArtifactOffer(artifactEvent,0,artifactEvent.choices[0]);
+    event.offerCanDecline=[...document.querySelectorAll("#modal button")].some(button=>button.textContent.includes("不要遗珍并离开"));
+    closeModal();
+    outerRunState.phase="reward";outerRunState.battleIndex=1;
+    outerRunState.battleHistory=[{won:true,elite:true,index:0,opponentId:"fine"}];
+    outerRunState.rewardCards=CARDS[run.role].slice(0,3).map(card=>card.name);
+    const pendingElite=GameOuterProgressionSystem.prepareEliteArtifact(outerRunState);
+    const beforeEliteCount=outerRunState.artifacts.length;
+    showRewards();
+    const eliteReward={
+      pending:pendingElite.status==="pending",
+      notAutoGranted:outerRunState.artifacts.length===beforeEliteCount,
+      canTake:[...document.querySelectorAll(".elite-relic-actions button")].some(button=>button.textContent.includes("拿走")),
+      canDecline:[...document.querySelectorAll(".elite-relic-actions button")].some(button=>button.textContent.includes("不要")),
+      cardRewardLocked:document.querySelector(".reward-grid")?.classList.contains("reward-grid-locked")||false
+    };
+    declineEliteArtifactReward();
+    eliteReward.declined=pendingElite.status==="declined"&&outerRunState.artifacts.length===beforeEliteCount;
+    closeModal();
     outerRunState.phase="summary";outerRunState.outcome="victory";renderRunSummary();applyOuterSettlement();
     if(pendingFoundationChapterId)completeFoundationChapter();
     const facility={screen:document.querySelector(".screen.active").id,choices:document.querySelectorAll("#facilityChoices .facility-choice").length};
     skipOuterFacility();
     const returning={screen:document.querySelector(".screen.active").id,rooms:document.querySelectorAll("#characterRoomGrid .character-room").length,scheduled:outerRunState.scheduledDialogues.queue.length};
-    return {shop,rest,facility,returning};
+    openHallRoom("20735");
+    const scene=document.querySelector(".room-cg-scene"),image=scene.querySelector("img");
+    await image.decode().catch(()=>{});
+    const renderedRatio=image.getBoundingClientRect().width/image.getBoundingClientRect().height;
+    const imageLoaded=image.complete&&image.naturalWidth>0;
+    const ratioStable=imageLoaded&&Math.abs(renderedRatio-image.naturalWidth/image.naturalHeight)<.02;
+    inspectRoomObject("20735","maintenance-console");
+    const roomCg={open:document.querySelector(".room-cg-explorer")!==null,
+      hotspots:document.querySelectorAll(".room-hotspot").length,
+      visitor:document.querySelector(".room-cg-explorer .eyebrow")?.textContent||"",
+      detail:document.querySelector(".room-cg-detail h2")?.textContent||"",
+      imageLoaded,ratioStable};
+    closeModal();
+    return {shop,rest,event,eliteReward,facility,returning,roomCg};
   })()`);
   await client.evaluate(`outerRunState=null;safeStorageWrite(OUTER_RUN_KEY,null);resetRuntimeRun()`);
   if(alisaUi.role!=="alisa"||alisaUi.deckSize!==17||alisaUi.renderedCards!==17||!alisaUi.cardArt||!alisaUi.portraitLoaded||
-    alisaUi.strategyCount!==10||!alisaUi.actionControls||!alisaUi.descriptions||!alisaUi.configured||!alisaUi.restored||
+    alisaUi.strategyCount!==10||!alisaUi.actionControls||!alisaUi.descriptions||alisaUi.skillOptions!==4||
+    !alisaUi.selectedSkill.includes("倒刺牵线")||!alisaUi.configured||!alisaUi.restored||
     alisaUi.hall.screen!=="hall"||alisaUi.hall.role!=="阿丽莎"||alisaUi.hall.facilities!==5||alisaUi.hall.rooms!==5||
+    alisaUi.hall.skillOptions!==4||!alisaUi.hall.selectedSkill.includes("倒刺牵线")||
     !alisaUi.hall.resourceReadouts||alisaUi.hall.manualSlots!==3||!alisaUi.hall.newGameButton||
-    !alisaUi.formalArchive.open||alisaUi.formalArchive.tabs!==5||
+    !alisaUi.hall.developerPanel.button||alisaUi.hall.developerPanel.inputs!==4||alisaUi.hall.developerPanel.roles!==4||!alisaUi.hall.developerPanel.grant||
+    !alisaUi.hall.developerPanel.applied||!alisaUi.hall.developerPanel.delta||!alisaUi.hall.developerPanel.persisted||!alisaUi.hall.developerPanel.feedback||
+    !alisaUi.formalArchive.open||alisaUi.formalArchive.tabs!==5||!alisaUi.formalArchive.artworkLoaded||
     alisaUi.formalArchive.roles!==alisaUi.formalArchive.expected.roles||alisaUi.formalArchive.cards!==alisaUi.formalArchive.expected.cards||
     alisaUi.formalArchive.events!==alisaUi.formalArchive.expected.events||alisaUi.formalArchive.artifacts!==alisaUi.formalArchive.expected.artifacts||
     !alisaUi.foundationChapter.open||alisaUi.foundationChapter.title!=="没有旧址的大厅"||!alisaUi.foundationChapter.imageLoaded||!alisaUi.foundationChapter.imageSource.includes("琳立绘.png")||
-    alisaUi.foundationChapter.progress!=="0 / 7"||!alisaUi.foundationMobile.inside||alisaUi.foundationMobile.overflow||alisaUi.route.screen!=="routeScreen"||
+    alisaUi.foundationChapter.progress!=="0 / 7"||!alisaUi.foundationMobile.inside||alisaUi.foundationMobile.overflow||
+    alisaUi.anchorReward.screen!=="anchorScreen"||alisaUi.anchorReward.candidates!==3||!alisaUi.anchorReward.canLeave||
+    alisaUi.anchorReward.lockedSkillAugment!=="alisa-barbed-thread"||alisaUi.route.screen!=="routeScreen"||
     !alisaUi.hallMobile.shellInside||alisaUi.hallMobile.facilities!==5||alisaUi.hallMobile.rooms!==5||!alisaUi.hallMobile.controlsFit||alisaUi.hallMobile.pageOverflow||
-    alisaUi.route.columns!==10||alisaUi.route.nodes!==16||alisaUi.route.available!==1||!alisaUi.route.routeValid||
-    !alisaUi.route.horizontalRoute||!alisaUi.route.nodeTextFits||
+    alisaUi.route.schema!==2||alisaUi.route.floor!==1||alisaUi.route.columns!==4||alisaUi.route.nodes!==14||alisaUi.route.available!==3||alisaUi.route.edges<1||!alisaUi.route.routeValid||
+    !alisaUi.route.nodeTextFits||alisaUi.route.resourceChips!==5||!alisaUi.route.resourceIcons||!alisaUi.route.resourceHelp||
+    Object.values(alisaUi.route.abandonControl).some(value=>value!==true)||
     !alisaUi.route.background.includes("astral-route.png")||!alisaUi.routeMobile.shellInside||
-    !alisaUi.routeMobile.horizontalRoute||!alisaUi.routeMobile.nodeTextFits||alisaUi.routeMobile.available!==1||
+    !alisaUi.routeMobile.topVisible||!alisaUi.routeMobile.horizontalRoute||!alisaUi.routeMobile.nodeTextFits||alisaUi.routeMobile.available!==3||
     alisaUi.room.screen!=="room"||alisaUi.room.opponents!==4||!alisaUi.room.includesAlisa||
     alisaUi.v025Surfaces.shop.screen!=="shopScreen"||alisaUi.v025Surfaces.shop.cards!==4||alisaUi.v025Surfaces.shop.artifacts!==2||
     alisaUi.v025Surfaces.rest.screen!=="restScreen"||alisaUi.v025Surfaces.rest.choices!==5||
+    alisaUi.v025Surfaces.event.screen!=="eventScreen"||!alisaUi.v025Surfaces.event.canLeave||!alisaUi.v025Surfaces.event.offerCanDecline||
+    !alisaUi.v025Surfaces.eliteReward.pending||!alisaUi.v025Surfaces.eliteReward.notAutoGranted||!alisaUi.v025Surfaces.eliteReward.canTake||
+    !alisaUi.v025Surfaces.eliteReward.canDecline||!alisaUi.v025Surfaces.eliteReward.cardRewardLocked||!alisaUi.v025Surfaces.eliteReward.declined||
     alisaUi.v025Surfaces.facility.screen!=="facilityScreen"||alisaUi.v025Surfaces.facility.choices!==5||
-    alisaUi.v025Surfaces.returning.screen!=="characterRoomsScreen"||alisaUi.v025Surfaces.returning.rooms!==5||alisaUi.v025Surfaces.returning.scheduled>2){
+    alisaUi.v025Surfaces.returning.screen!=="characterRoomsScreen"||alisaUi.v025Surfaces.returning.rooms!==5||alisaUi.v025Surfaces.returning.scheduled>2||
+    !alisaUi.v025Surfaces.roomCg.open||alisaUi.v025Surfaces.roomCg.hotspots!==3||!alisaUi.v025Surfaces.roomCg.visitor.includes("阿丽莎")||
+    alisaUi.v025Surfaces.roomCg.detail!=="维护终端"||!alisaUi.v025Surfaces.roomCg.imageLoaded||!alisaUi.v025Surfaces.roomCg.ratioStable){
     throw new Error(`Alisa UI failed: ${JSON.stringify(alisaUi)}`);
   }
 
@@ -384,6 +540,19 @@ try {
       terrainResolution:Object.values(GameProductionBattlefield.terrainRenderer.resolution()),
       terrainDiagnostics:GameProductionBattlefield.terrainRenderer.diagnostics(),
       territory:B.spatial.paint.measure(),
+      territoryProgress:(()=>{
+        const root=document.getElementById("territoryProgress");
+        const field=document.getElementById("fieldWrap");
+        const rootRect=root.getBoundingClientRect(),fieldRect=field.getBoundingClientRect();
+        const widths=[...root.querySelectorAll(".territory-progress-segment")].map(item=>parseFloat(item.style.width));
+        return {
+          segments:widths.length,widthSum:widths.reduce((sum,value)=>sum+value,0),
+          labels:[...root.querySelectorAll(".territory-progress-label")].map(item=>item.textContent),
+          inside:rootRect.left>=fieldRect.left-.5&&rootRect.top>=fieldRect.top-.5&&
+            rootRect.right<=fieldRect.right+.5&&rootRect.bottom<=fieldRect.bottom+.5,
+          trackWidth:root.querySelector(".territory-progress-track")?.getBoundingClientRect().width||0
+        };
+      })(),
       perspective:(()=>{
         const camera=GameProductionBattlefield.camera;
         const source={x:18.25,y:9.75};
@@ -455,7 +624,12 @@ try {
   })()`);
   if(registration.totalCards!==68||registration.spatialCards!==68||registration.spatialSkills!==4||
     registration.brushProfiles!==45||registration.motionTypes.join(",")!=="arc,sweep,flow"||
-    registration.physicalSpineBundles!==45||registration.missingSpatialCards.length){
+    registration.physicalSpineBundles!==45||registration.missingSpatialCards.length||registration.bossEnhancements!==6||
+    registration.settlementCaps.base!==200||registration.settlementCaps.deepest!==400||registration.resourceSpiritStats.count!==16||
+    !registration.resourceSpiritStats.complete||!registration.resourceSpiritStats.rendered.sina||!registration.resourceSpiritStats.rendered.fine||
+    registration.artifactInspectorIcons.some(item=>!item.background||item.background==="none")||
+    !registration.delegatedArtifactHover.visible||registration.delegatedArtifactHover.title!=="褪笼铜钥"||
+    registration.delegatedArtifactHover.levels!==3){
     throw new Error(`Content coverage failed: ${JSON.stringify(registration)}`);
   }
   if(spineAssetCoverage.count!==45||!spineAssetCoverage.independent||
@@ -483,14 +657,38 @@ try {
     !battle.overlayRules.wellBillboard||battle.overlayRules.wellStateTransition!==false||!battle.overlayRules.spineBillboards||
     !battle.overlayRules.previewTouches||!battle.overlayRules.summonPreview||Math.abs(battle.overlayRules.circleScaleRatio-.7)>1e-12||
     !battle.overlayRules.circleProjectionMatches||battle.terrainDiagnostics.backgroundDraws<1||
-    battle.spineViews<6||battle.spineOpaquePixels<100){
+    battle.spineViews<6||battle.spineOpaquePixels<100||battle.territoryProgress.segments!==3||
+    Math.abs(battle.territoryProgress.widthSum-100)>.01||battle.territoryProgress.labels.length!==3||
+    battle.territoryProgress.labels.some(label=>!/^[0-9]+\.[0-9]%$/.test(label))||
+    !battle.territoryProgress.inside||battle.territoryProgress.trackWidth<=0){
     throw new Error(`Production battlefield failed: ${JSON.stringify(battle)}`);
   }
   await screenshot(client, ".tmp-20735-battle.png");
 
+  const abandonPauseUi=await client.evaluate(`(()=>{
+    const outerRunBefore=outerRunState;
+    outerRunState={phase:"battle"};
+    const busyBefore=B.busy;
+    pauseMenu();
+    const modal=document.getElementById("modal");
+    const pauseAction=[...modal.querySelectorAll("button")].some(item=>item.textContent.includes("结束观测并结算回塔"));
+    const paused=B.busy===true;
+    openRunAbandonConfirmation("battle");
+    const confirmation=modal.textContent.includes("按当前记录结束本次观测")&&
+      [...modal.querySelectorAll("button")].some(item=>item.textContent.includes("确认结束并结算"));
+    pauseMenu(true);
+    const returnedToPause=modal.textContent.includes("游戏暂停")&&B.busy===true;
+    resumeBattleFromPause();
+    outerRunState=outerRunBefore;
+    return {pauseAction,paused,confirmation,returnedToPause,busyRestored:B.busy===busyBefore,modalClosed:!modal.classList.contains("open")};
+  })()`);
+  if(Object.values(abandonPauseUi).some(value=>value!==true)){
+    throw new Error(`Battle abandon pause flow failed: ${JSON.stringify(abandonPauseUi)}`);
+  }
+
   const unitHover = await client.evaluate(`(()=>{
     const unit=B.units.find(candidate=>!candidate.dead&&candidate.owner===1&&candidate.name==="Spreader");
-    unit.effectAttack+=1;unit.effectMove-=1;
+    unit.effectAttack+=1;unit.effectMove-=1;unit.shield=2;
     const canvas=document.getElementById("overlayCanvas");
     const canvasRect=canvas.getBoundingClientRect();
     const screen=GameProductionBattlefield.camera.worldToScreen(GameBattlefieldAdapter.unitPosition(unit));
@@ -508,6 +706,8 @@ try {
       title:popover.querySelector(".card-title")?.textContent||"",
       positive:positive?.textContent||"",
       negative:negative?.textContent||"",
+      stats:[...popover.querySelectorAll(".card-stat")].map(stat=>stat.textContent.trim()),
+      shield:unit.shield,
       positiveColor:positive?getComputedStyle(positive).color:"",
       negativeColor:negative?getComputedStyle(negative).color:"",
       diagonal:(cardRect.right<=pointer.x||cardRect.left>=pointer.x)&&
@@ -517,6 +717,7 @@ try {
   })()`);
   if(!unitHover.visible||unitHover.unitId!==unitHover.expectedUnitId||unitHover.title!=="Spreader"||
     unitHover.positive!=="(+1)"||unitHover.negative!=="(-1)"||
+    unitHover.stats.length!==5||unitHover.stats[4]!==`盾 ${unitHover.shield}`||
     unitHover.positiveColor===unitHover.negativeColor||!unitHover.diagonal||!unitHover.inViewport){
     throw new Error(`Unit hover card failed: ${JSON.stringify(unitHover)}`);
   }
@@ -561,7 +762,7 @@ try {
     canvas.dispatchEvent(new MouseEvent("mousemove",{clientX:point.x,clientY:point.y,bubbles:true}));
     const hidden=document.getElementById("unitHoverCard").hidden;
     const {unit,attack,move}=window.__hoverSmoke;
-    unit.effectAttack=attack-1;unit.effectMove=move+1;
+    unit.effectAttack=attack-1;unit.effectMove=move+1;unit.shield=0;
     B.selected=null;delete window.__hoverSmoke;
     return hidden;
   })()`);
@@ -635,12 +836,16 @@ try {
     const battlefield={visible:!popover.hidden,title:popover.querySelector(".card-title")?.textContent,
       source:popover.dataset.intentSource};
     const hud=[];
+    const hudBounds=document.getElementById("battleHud").getBoundingClientRect();
     document.querySelectorAll("#intentRow .intent").forEach((element,index)=>{
       const rect=element.getBoundingClientRect();
       element.dispatchEvent(new MouseEvent("mousemove",{
         clientX:(rect.left+rect.right)/2,clientY:(rect.top+rect.bottom)/2,bubbles:true
       }));
-      hud.push({title:popover.querySelector(".card-title")?.textContent,source:popover.dataset.intentSource,index});
+      hud.push({
+        title:popover.querySelector(".card-title")?.textContent,source:popover.dataset.intentSource,index,
+        inside:rect.bottom<=hudBounds.bottom+0.5,complete:element.scrollHeight<=element.clientHeight+1
+      });
     });
     B.intents=savedIntents;updateUI();hideUnitHoverCard();
     return {battlefield,hud};
@@ -648,7 +853,7 @@ try {
   if(!intentHover.battlefield.visible||intentHover.battlefield.title!=="修复无人机·Ω型"||
     intentHover.battlefield.source!=="battlefield"||
     intentHover.hud.map(item=>item.title).join(",")!=="修复无人机·Ω型,系统维护,备用能源调配"||
-    intentHover.hud.some(item=>item.source!=="hud")){
+    intentHover.hud.some(item=>item.source!=="hud"||!item.inside||!item.complete)){
     throw new Error(`Enemy intent hover cards failed: ${JSON.stringify(intentHover)}`);
   }
 
@@ -905,8 +1110,26 @@ try {
       const dock=document.getElementById("archiveDock").getBoundingClientRect();
       const field=document.getElementById("fieldWrap").getBoundingClientRect();
       return dock.left>=field.left&&dock.right<=field.right&&dock.bottom<=field.bottom;
+    })(),
+    territoryProgress:(()=>{
+      const progress=document.getElementById("territoryProgress").getBoundingClientRect();
+      const field=document.getElementById("fieldWrap").getBoundingClientRect();
+      const hint=document.getElementById("fieldHint").getBoundingClientRect();
+      const coordinates=document.getElementById("fieldCoordinates");
+      const coordinateRect=coordinates.getBoundingClientRect();
+      return {
+        inside:progress.left>=field.left-.5&&progress.top>=field.top-.5&&
+          progress.right<=field.right+.5&&progress.bottom<=field.bottom+.5,
+        belowHint:progress.top>=hint.bottom-1,
+        coordinatesClear:coordinates.hidden||coordinateRect.top>=progress.bottom,
+        labels:document.querySelectorAll("#territoryProgress .territory-progress-label").length
+      };
     })()
   })`);
+  if(!narrow.territoryProgress.inside||!narrow.territoryProgress.belowHint||!narrow.territoryProgress.coordinatesClear||
+    narrow.territoryProgress.labels!==3){
+    throw new Error(`Narrow territory progress failed: ${JSON.stringify(narrow.territoryProgress)}`);
+  }
   await screenshot(client, ".tmp-20735-narrow.png");
 
   const archiveResolution = await client.evaluate(`(()=>{
@@ -1214,6 +1437,12 @@ try {
 
     const freshRegions=GameContinuousRegions.create();
     B.spatial={regions:freshRegions,paint:GamePaintField.create({regions:freshRegions})};
+    for(let index=0;index<88;index++){
+      freshRegions.add({
+        id:"late-crystal-"+index,type:"crystal",owner:1,
+        shape:GameContinuousGeometry.circle({x:.65+(index%22)*1.08,y:.65+Math.floor(index/22)*7.1},.12)
+      });
+    }
     B.spatial.paint.apply({
       shape:GameContinuousGeometry.rect({x:12.5,y:15},25,30),owner:1,kind:"paint",strength:1,skipRegionChecks:true
     });
@@ -1230,6 +1459,14 @@ try {
     executeCard(CARD_MAP.get("奥术结晶界"),1,null);
     const durationMs=performance.now()-arcaneStarted;
     const arcane=B.spatial.regions.list("crystal").at(-1);
+    const crystalCountAfterFirst=B.spatial.regions.list("crystal").length;
+    const repeatStarted=performance.now();
+    executeCard(CARD_MAP.get("奥术结晶界"),1,null);
+    const repeatDurationMs=performance.now()-repeatStarted;
+    const repeatedWithoutOverlap=B.spatial.regions.list("crystal").length===crystalCountAfterFirst;
+    const areaStarted=performance.now();
+    const mergedCrystalArea=continuousRegionArea("crystal",1);
+    const areaDurationMs=performance.now()-areaStarted;
     const arcaneDrawStarted=performance.now();
     drawBattle();
     const drawDurationMs=performance.now()-arcaneDrawStarted;
@@ -1242,7 +1479,7 @@ try {
     return {
       closeReading:{canStudy,selectedStudy,usedStudy,kind:study?.shape.kind,radius:study?.shape.radius},
       silence:{kind:silence?.shape.kind,radius:silence?.shape.radius,regions:silenceRegionCount},
-      arcaneBoundary:{kind:arcane?.shape.kind,large:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:10,y:10}),small:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:22,y:20}),stressArea,skipNext:B.player.skipNext,durationMs,drawDurationMs,resonanceDurationMs,resonanceDrawDurationMs}
+      arcaneBoundary:{kind:arcane?.shape.kind,large:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:10,y:10}),small:!!arcane&&GameContinuousGeometry.containsPoint(arcane.shape,{x:22,y:20}),stressArea,skipNext:B.player.skipNext,durationMs,repeatDurationMs,repeatedWithoutOverlap,mergedCrystalArea,areaDurationMs,drawDurationMs,resonanceDurationMs,resonanceDrawDurationMs}
     };
   })()`);
   if(!fineContinuousEffects.closeReading.canStudy||!fineContinuousEffects.closeReading.selectedStudy||
@@ -1251,6 +1488,8 @@ try {
     fineContinuousEffects.silence.radius!==2.5||fineContinuousEffects.arcaneBoundary.kind!=="rasterMask"||
     !fineContinuousEffects.arcaneBoundary.large||!fineContinuousEffects.arcaneBoundary.small||fineContinuousEffects.arcaneBoundary.stressArea<600||
     !fineContinuousEffects.arcaneBoundary.skipNext||fineContinuousEffects.arcaneBoundary.durationMs>1000||
+    fineContinuousEffects.arcaneBoundary.repeatDurationMs>500||!fineContinuousEffects.arcaneBoundary.repeatedWithoutOverlap||
+    fineContinuousEffects.arcaneBoundary.mergedCrystalArea<600||fineContinuousEffects.arcaneBoundary.areaDurationMs>500||
     fineContinuousEffects.arcaneBoundary.drawDurationMs>1000||
     fineContinuousEffects.arcaneBoundary.resonanceDurationMs>1000||
     fineContinuousEffects.arcaneBoundary.resonanceDrawDurationMs>1000){
@@ -1673,6 +1912,13 @@ try {
     GameMapItemRuntime.endRound();
     const spawned=B.temporaryItems.map(item=>({typeId:item.typeId,cell:[item.cell.r,item.cell.c]}));
     const spawnedItems=[...B.temporaryItems];
+    const hoverHost=document.createElement("div");document.body.appendChild(hoverHost);
+    const firstItem=spawnedItems[0],firstDefinition=GameMapItemSystem.get(firstItem.typeId);
+    hoverHost.innerHTML=GameMapItemView.itemHoverCard(firstDefinition,firstItem);
+    const itemHover={card:!!hoverHost.querySelector(".game-card"),title:hoverHost.querySelector(".card-title")?.textContent||"",art:getComputedStyle(hoverHost.querySelector(".card-art")).backgroundImage};
+    hoverHost.innerHTML=GameMapItemView.beastHoverCard(openingBeast,currentUnitStats(openingBeast));
+    const beastHover={card:!!hoverHost.querySelector(".game-card"),title:hoverHost.querySelector(".card-title")?.textContent||"",stats:hoverHost.querySelectorAll(".card-stat").length,art:getComputedStyle(hoverHost.querySelector(".card-art")).backgroundImage};
+    hoverHost.remove();
     const actionUnits=B.units.filter(candidate=>candidate.owner===1&&!candidate.dead&&candidate.move>0).slice(0,3);
     actionUnits.forEach((candidate,index)=>candidate.actionLogic=index===0?"item":"expand");
     const actionTarget=B.cells.filter(cell=>!cell.ground&&!cell.well&&!cell.mapItem&&!cell.crystal)
@@ -1709,7 +1955,7 @@ try {
     return {
       definitions:GameMapItemSystem.definitions().length,nextSpawnRound:B.mapItemState.nextSpawnRound,
       activeCap:B.mapItemState.activeCap,withinCap:B.temporaryItems.length<=B.mapItemState.activeCap,itemSeekers,
-      asset,atlasSafe,openingBeast:openingBeast&&{owner:openingBeast.owner,column:openingBeast.cell.c},spawned,before,
+      asset,atlasSafe,itemHover,beastHover,openingBeast:openingBeast&&{owner:openingBeast.owner,column:openingBeast.cell.c},spawned,before,
       ink:B.player.ink,attack:unit.attack,maxHp:unit.maxHp,shield:unit.shield,
       recycler:B.player.freeSacrifices,crystal:(B.spatial.regions.list("crystal")||[]).length,
       paintBefore,paintAfter,choices:B.player.mapItemChoices.length,
@@ -1720,6 +1966,8 @@ try {
   await delay(150);
   await screenshot(client,".tmp-map-items.png");
   if(mapItemAudit.definitions!==9||mapItemAudit.activeCap!==3||!mapItemAudit.withinCap||!mapItemAudit.asset.loaded||mapItemAudit.asset.width<1000||!mapItemAudit.atlasSafe||
+    !mapItemAudit.itemHover.card||!mapItemAudit.itemHover.title||mapItemAudit.itemHover.art==="none"||
+    !mapItemAudit.beastHover.card||mapItemAudit.beastHover.title!=="游荡墨兽"||mapItemAudit.beastHover.stats!==5||mapItemAudit.beastHover.art==="none"||
     mapItemAudit.openingBeast?.owner!==1||mapItemAudit.openingBeast?.column<30||!mapItemAudit.spawned.length||mapItemAudit.itemSeekers!==1||mapItemAudit.ink<=mapItemAudit.before.ink||
     mapItemAudit.attack!==mapItemAudit.before.attack+2||mapItemAudit.maxHp!==mapItemAudit.before.maxHp+3||
     mapItemAudit.shield!==mapItemAudit.before.shield+3||mapItemAudit.recycler!==2||
@@ -1859,7 +2107,9 @@ try {
   const outerBattleStarted=await client.evaluate(`(()=>{
     outerRunState=null;safeStorageWrite(OUTER_RUN_KEY,null);resetRuntimeRun();
     chooseRole("alisa");enterMageHall();startRogueRun();
-    selectOuterRouteNode(GameRunRouteSystem.availableNodes(outerRunState.route)[0].id);
+    claimAnchorReward(outerRunState.anchorReward.candidates[0]);
+    const combatNode=GameRunRouteSystem.availableNodes(outerRunState.route).find(node=>["battle","emergency","elite","boss"].includes(node.type));
+    selectOuterRouteNode(combatNode.id);
     const opponent=outerAvailableOpponents()[0];
     chooseOpponent(opponent);startBattle();
     B.settlementLimit=2;B.player.ink=100;
@@ -1929,7 +2179,7 @@ try {
 
   const runtimeErrors = client.events.filter(event => event.method === "Runtime.exceptionThrown")
     .map(event => event.params.exceptionDetails.text);
-  console.log(JSON.stringify({registration, alisaUi, spineRuntime, spineAssetCoverage, deck, room, battle, unitHover, spineHover, coordinateHover, wellHover, brushPreview, motionPlayback, effects, droneUi, archive, narrow, archiveResolution, archiveRules, matrixRules, crystalImmunity, areaPurgePerformance, frontierSeeking, materialEffects, fineContinuousEffects, fineCardAudit, sinaCardAudit, settlementUi, alisaBattle, mapItemAudit, enemySkillAudit, aiStrategyAudit, discardCancelAudit, summonTurnRuns, outerBattleStarted, outerBattleEnded, outerBattleReward, spinePreview,runtimeErrors}, null, 2));
+  console.log(JSON.stringify({registration, alisaUi, spineRuntime, spineAssetCoverage, deck, room, battle, abandonPauseUi, unitHover, spineHover, coordinateHover, wellHover, brushPreview, motionPlayback, effects, droneUi, archive, narrow, archiveResolution, archiveRules, matrixRules, crystalImmunity, areaPurgePerformance, frontierSeeking, materialEffects, fineContinuousEffects, fineCardAudit, sinaCardAudit, settlementUi, alisaBattle, mapItemAudit, enemySkillAudit, aiStrategyAudit, discardCancelAudit, summonTurnRuns, outerBattleStarted, outerBattleEnded, outerBattleReward, spinePreview,runtimeErrors}, null, 2));
   client.close();
 } finally {
   browser.kill();

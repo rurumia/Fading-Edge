@@ -22,7 +22,14 @@
       if (typeof value === "number") result[key] = (result[key] || 0) + value * scale;
     });
     add(content().protocolFor(run?.protocol)?.effect);
-    for (const owned of run?.artifacts || []) add(content().artifactFor(owned.id)?.effect, Math.max(1, Number(owned.level) || 1));
+    for (const owned of run?.artifacts || []) {
+      const definition=content().artifactFor(owned.id),level=Math.max(1,Number(owned.level)||1);
+      add(definition?.effect,level);
+      for(const [key,values] of Object.entries(definition?.effectsByLevel||{})){
+        const value=Array.isArray(values)?values[Math.min(values.length-1,level-1)]:values;
+        if(typeof value==="number")result[key]=(result[key]||0)+value;
+      }
+    }
     const defenseLevel = Math.max(0, Number(run?.facilityLevels?.boundaryDefense) || 0);
     if (defenseLevel) result.openingShield = (result.openingShield || 0) + Math.ceil(defenseLevel / 2);
     if(run?.observationMode==="narrative"){
@@ -37,26 +44,42 @@
 
   function addArtifact(run, artifactId) {
     const definition = content().artifactFor(artifactId);
-    if (!run || !definition || run.artifacts.some(item => item.id === artifactId)) return false;
-    run.artifacts.push({id: artifactId, level: 1});
+    if (!run || !definition?.enabled) return false;
+    const owned=run.artifacts.find(item=>item.id===artifactId);
+    if(owned){
+      const maxLevel=Math.max(1,Number(definition.maxLevel)||1);
+      if(Math.max(1,Number(owned.level)||1)>=maxLevel)return false;
+      owned.level=Math.min(maxLevel,Math.max(1,Number(owned.level)||1)+1);
+      return true;
+    }
+    run.artifacts.push({id: artifactId, level: 1, acquiredAt:run.artifacts.length, rulesVersion:run.artifactRulesVersion||1});
     return true;
   }
 
-  function deterministicArtifact(run, salt = "artifact") {
-    const available = content().artifacts.filter(def => !run.artifacts.some(item => item.id === def.id));
-    if (!available.length) return null;
-    return available[hash(run.seed, `${salt}:${run.battleIndex}:${run.eventsCompleted}`) % available.length];
+  function canAddArtifact(run,artifactId){
+    const definition=content().artifactFor(artifactId);
+    const owned=run?.artifacts?.find(item=>item.id===artifactId);
+    return Boolean(run&&definition?.enabled&&(!owned||Math.max(1,Number(owned.level)||1)<Math.max(1,Number(definition.maxLevel)||1)));
   }
 
-  function upgradeArtifact(run, artifactId = null, free = false) {
+  function deterministicArtifact(run, salt = "artifact", source = null) {
+    if(global.GameArtifactPoolSystem)return global.GameArtifactPoolSystem.deterministicArtifact(run,`${salt}:${run.battleIndex}:${run.eventsCompleted}`,source);
+    const available = content().artifacts.filter(def => canAddArtifact(run,def.id));
+    return available.length?available[hash(run.seed,`${salt}:${run.battleIndex}:${run.eventsCompleted}`)%available.length]:null;
+  }
+
+  function upgradeArtifact(run, artifactId = null, free = false, extraDiscount = 0) {
     const upgradeable = item => item.level < (content().artifactFor(item.id)?.maxLevel || 1);
     const owned = artifactId ? run.artifacts.find(item => item.id === artifactId && upgradeable(item)) : run.artifacts.find(upgradeable);
     if (!owned) return false;
-    const discount = combinedEffects(run).artifactUpgradeDiscount || 0;
+    const pending=free?0:(global.GameRelicV032Runtime?.pendingUpgradeDiscount(run)||0);
+    const discount = (combinedEffects(run).artifactUpgradeDiscount || 0)+Math.max(0,Number(extraDiscount)||0)+pending;
     const cost = free ? 0 : Math.max(20, 45 + owned.level * 20 - discount);
     if (run.currency < cost) return false;
     run.currency -= cost;
+    if(pending)global.GameRelicV032Runtime?.consumePendingUpgradeDiscount(run);
     owned.level += 1;
+    global.GameRunNodeSystem?.noteMetric(run,"artifactsUpgraded",1);
     return {id: owned.id, level: owned.level, cost};
   }
 
@@ -66,6 +89,7 @@
 
   function resolveReward(run, cardName = null) {
     if (!run || run.phase !== "reward") return false;
+    if(hasPendingEliteArtifact(run))return false;
     const key = rewardKey(run);
     if (run.rewardHistory.some(item => item.key === key)) return false;
     if (cardName && !run.rewardCards.includes(cardName)) return false;
@@ -73,10 +97,11 @@
     else {
       const effects = combinedEffects(run);
       const battle=run.battleHistory.at(-1)||{};
+      const deckUnchanged=global.GameRelicV032Runtime?.deckUnchanged(run)||false;
       const relicCurrency=global.GameRelicMechanismSystem?.applyNumber(effects.relicHooks,"rewardClaimed",0,{
-        choice:"skip",boss:Boolean(battle.boss),elite:Boolean(battle.elite)
+        choice:"skip",boss:Boolean(battle.boss),elite:Boolean(battle.elite),deckUnchanged
       })||0;
-      const currency = 25 + (effects.skipRewardCurrency || 0) + relicCurrency;
+      const currency = (battle.midBoss?25:18) + (effects.skipRewardCurrency || 0) + relicCurrency;
       run.currency += currency;
       const upgrade = effects.skipArtifactUpgrade ? upgradeArtifact(run, null, true) : false;
       run.rewardHistory.push({key, type: "skip", currency, upgradedArtifactId: upgrade?.id || null});
@@ -84,23 +109,51 @@
     return true;
   }
 
-  function grantEliteArtifact(run){
+  function prepareEliteArtifact(run){
     const battle=run?.battleHistory?.at(-1);
     if(!battle?.won||!battle.elite)return null;
     const key=`${run.id}:elite:${battle.index}`;
     const existing=(run.eliteArtifactHistory||[]).find(item=>item.key===key);
-    if(existing)return existing;
-    const pool=content().artifacts.filter(definition=>(definition.v027||definition.v028)&&definition.acquisition?.includes("elite")&&
-      !run.artifacts.some(item=>item.id===definition.id));
-    const definition=pool.length?pool[hash(run.seed,`${key}:${battle.opponentId}`)%pool.length]:null;
-    const result=definition&&addArtifact(run,definition.id)
-      ?{key,artifactId:definition.id,currency:0}
-      :{key,artifactId:null,currency:30};
-    if(result.currency)run.currency+=result.currency;
+    if(existing){run.latestEliteArtifactReward=existing;return existing;}
+    const definition=global.GameArtifactPoolSystem?.eliteArtifact(run,`${key}:${battle.opponentId}`)||
+      deterministicArtifact(run,`${key}:${battle.opponentId}`,"elite");
+    const result={key,artifactId:definition?.id||null,currency:definition?0:30,status:"pending",claimed:false,declined:false};
     run.eliteArtifactHistory||=[];
     run.eliteArtifactHistory.push(result);
     run.latestEliteArtifactReward=result;
     return result;
+  }
+
+  function eliteArtifactReward(run,key=null){
+    if(!run)return null;
+    const rewardKey=key||run.latestEliteArtifactReward?.key;
+    const reward=(run.eliteArtifactHistory||[]).find(item=>item.key===rewardKey)||null;
+    if(reward)run.latestEliteArtifactReward=reward;
+    return reward;
+  }
+
+  function claimEliteArtifact(run,key=null){
+    const reward=eliteArtifactReward(run,key);
+    if(!reward||reward.status!=="pending")return false;
+    if(reward.artifactId&&!addArtifact(run,reward.artifactId))return false;
+    if(reward.currency)run.currency+=reward.currency;
+    reward.status="claimed";
+    reward.claimed=true;
+    reward.declined=false;
+    return reward;
+  }
+
+  function declineEliteArtifact(run,key=null){
+    const reward=eliteArtifactReward(run,key);
+    if(!reward||reward.status!=="pending")return false;
+    reward.status="declined";
+    reward.claimed=false;
+    reward.declined=true;
+    return reward;
+  }
+
+  function hasPendingEliteArtifact(run){
+    return eliteArtifactReward(run)?.status==="pending";
   }
 
   function canUpgradeArtifact(run){
@@ -108,34 +161,41 @@
   }
 
   function buildShopStock(run, cardNames) {
-    if (run.shopStock?.cards) return run.shopStock;
+    const inventory=global.GameShopInventorySystem;
+    const shopId=inventory?.keyFor(run)||"legacy";
+    const existing=inventory?.activate(run,shopId)||run.shopStock;
+    if (existing?.cards) return existing;
     const discount = combinedEffects(run).shopDiscount || 0;
-    const start = hash(run.seed, `shop:${run.route?.currentColumnIndex || 0}`) % Math.max(1, cardNames.length);
+    const start = hash(run.seed, `shop:${shopId}`) % Math.max(1, cardNames.length);
+    const cardPrices=[34,42,50,58];
     const cards = [0, 3, 7, 11].map((step, index) => ({
       id: `card-${index}`,
       type: "card",
       name: cardNames[(start + step) % cardNames.length],
-      cost: Math.max(25, Math.round((42 + index * 8) * (1 - discount))),
+      cost: Math.max(0, Math.round(cardPrices[index] * (1 - discount))),
       sold: false
     }));
-    const artifactPool = content().artifacts.filter(def => !run.artifacts.some(item => item.id === def.id));
-    const artifacts = [0, 5].map((step, index) => artifactPool[(start + step) % Math.max(1, artifactPool.length)]).filter(Boolean).map((def, index) => ({
+    const artifactDefinitions=global.GameArtifactPoolSystem?.shopArtifacts(run,2)||
+      content().artifacts.filter(def=>canAddArtifact(run,def.id)).slice(0,2);
+    const artifacts = artifactDefinitions.map((def, index) => ({
       id: `artifact-${index}`,
       type: "artifact",
       artifactId: def.id,
       name: def.name,
-      cost: def.price,
+      cost: def.rarity==="罕见"?Math.max(76,Math.min(92,def.price)):Math.max(52,Math.min(66,def.price)),
       sold: false
     }));
     const shopHooks=combinedEffects(run).relicHooks;
     const priceTag=global.GameRelicMechanismSystem?.entries(shopHooks,"shopGenerated").find(entry=>entry.action==="discountFirstArtifact");
     if(priceTag&&artifacts[0]){
       artifacts[0].baseCost=artifacts[0].cost;
-      artifacts[0].cost=Math.max(0,artifacts[0].cost-(Number(priceTag.value)||0));
+      artifacts[0].cost=Math.max(0,artifacts[0].cost-(Number(global.GameRelicMechanismSystem.levelValue(priceTag))||0));
       artifacts[0].relicDiscountSource=priceTag.sourceId;
     }
-    run.shopStock = {cards, artifacts};
-    return run.shopStock;
+    const stock = {shopId,cards,artifacts,generatedKey:`${run.id}:shop:${shopId}`};
+    if(inventory)return inventory.set(run,stock,shopId);
+    run.shopStock=stock;
+    return stock;
   }
 
   function buyShopItem(run, item, onCard) {
@@ -145,26 +205,39 @@
     run.currency -= item.cost;
     item.sold = true;
     run.purchases.push(item.type === "artifact" ? item.artifactId : item.name);
-    if(item.relicDiscountSource)run.shopRelicDiscountConsumed=true;
+    if(item.relicDiscountSource){
+      run.shopRelicDiscountConsumed=true;
+      const entry=global.GameRelicMechanismSystem.entries(combinedEffects(run).relicHooks,"shopPurchase",{itemType:"artifact"})
+        .find(candidate=>candidate.sourceId===item.relicDiscountSource);
+      if(entry)global.GameRelicV032Runtime?.afterDiscountedShopPurchase(run,entry);
+    }
     return true;
   }
 
   function buyShopService(run, removeCard) {
-    const cost = Math.max(10, 35 - (combinedEffects(run).serviceDiscount || 0));
-    if (!run || run.phase !== "shop" || run.shopServiceUsed || run.currency < cost || typeof removeCard !== "function") return false;
+    const inventory=global.GameShopInventorySystem;
+    const shopId=inventory?.keyFor(run)||"legacy";
+    const cost = Math.max(10, (inventory?.serviceCost(run)||35) - (combinedEffects(run).serviceDiscount || 0));
+    if (!run || run.phase !== "shop" || (inventory?inventory.serviceUsed(run,shopId):run.shopServiceUsed) || run.currency < cost || typeof removeCard !== "function") return false;
     if (removeCard() === false) return false;
     run.currency -= cost;
-    run.shopServiceUsed = true;
+    if(inventory)inventory.markServiceUsed(run,shopId);
+    else run.shopServiceUsed = true;
     run.purchases.push("card-service");
     return true;
   }
 
   function buyRouteIntel(run) {
-    const cost = combinedEffects(run).freeRouteIntel ? 0 : 20;
-    if (!run || run.phase !== "shop" || run.routeIntelPurchased || run.currency < cost) return false;
+    const cost = combinedEffects(run).freeRouteIntel||global.GameRelicV033Runtime?.freeRouteIntel(run) ? 0 : 20;
+    const floor=global.GameRunRouteSystem?.currentFloor(run?.route)?.id||1;
+    if (!run || run.phase !== "shop" || run.currency < cost) return false;
+    run.routeIntelFloors=unique(run.routeIntelFloors);
+    if(run.routeIntelFloors.includes(floor))return false;
     run.currency -= cost;
+    run.routeIntelFloors.push(floor);
     run.routeIntelPurchased = true;
-    run.purchases.push("route-intel");
+    run.purchases.push(`route-intel:${floor}`);
+    global.GameRelicV033Runtime?.afterRouteIntel(run);
     return true;
   }
 
@@ -172,29 +245,32 @@
     return `${run.id}:event:${run.route?.selectedNodeId || run.eventsCompleted}:${event.id}`;
   }
 
-  function canApplyEventChoice(run, event, choice, deckLength) {
+  function canApplyEventChoice(run, event, choice, deckLength, currencyCost = null) {
     if (!run || run.phase !== "event" || !event || !choice || run.resolvedEventKeys.includes(eventKey(run, event))) return false;
-    if ((choice.cost?.currency || 0) > run.currency) return false;
+    if ((currencyCost ?? choice.cost?.currency ?? 0) > run.currency) return false;
     if (choice.cost?.removeCard && deckLength <= 1) return false;
     return true;
   }
 
   function applyEventChoice(run, event, choice, handlers = {}) {
     const deckLength = Number(handlers.deckLength?.()) || 0;
-    if (!canApplyEventChoice(run, event, choice, deckLength)) return false;
+    const currencyCost=handlers.currencyCost??choice.cost?.currency??0;
+    if (!canApplyEventChoice(run, event, choice, deckLength,currencyCost)) return false;
     const mechanismSource = choice.effect?.mechanismSource;
     if (mechanismSource && !global.GameRelicMechanismSystem?.canAddSource(run, mechanismSource)) return false;
+    const effect = choice.effect || {};
+    const requestedArtifactId=handlers.artifactId||effect.artifactId||null;
+    if(requestedArtifactId&&!canAddArtifact(run,requestedArtifactId))return false;
     const key = eventKey(run, event);
     if (choice.cost?.removeCard && (typeof handlers.removeCard !== "function" || handlers.removeCard() === false)) return false;
     if (choice.effect?.card && typeof handlers.addCard !== "function") return false;
-    run.currency -= choice.cost?.currency || 0;
-    const effect = choice.effect || {};
+    run.currency -= currencyCost;
     if (effect.currency) run.currency += Math.round(effect.currency * (combinedEffects(run).eventCurrencyMultiplier || 1));
     if (effect.card && handlers.addCard() === false) return false;
-    if (effect.artifactId) {
-      if(!addArtifact(run,effect.artifactId))run.currency+=30;
+    if (requestedArtifactId) {
+      if(!addArtifact(run,requestedArtifactId))return false;
     }else if (effect.artifact) {
-      const artifact = deterministicArtifact(run, event.id);
+      const artifact = deterministicArtifact(run, event.id,"event");
       if (artifact) addArtifact(run, artifact.id);
       else run.currency += 30;
     }
@@ -202,9 +278,25 @@
     run.fragments += effect.fragment || 0;
     const forfeitCard=Boolean(choice.cost?.forfeitCard);
     const firstForfeit=forfeitCard&&!run.relicEventForfeitUsed;
-    const relicFragment=global.GameRelicMechanismSystem?.applyNumber(combinedEffects(run).relicHooks,"eventResolved",0,{forfeitCard,first:firstForfeit})||0;
-    if(firstForfeit)run.relicEventForfeitUsed=true;
-    run.fragments+=relicFragment;
+    const floor=global.GameRunRouteSystem?.currentFloor(run.route)?.id||1;
+    const hooks=combinedEffects(run).relicHooks;
+    const eventContext={forfeitCard,first:firstForfeit,floor};
+    const eventEntries=global.GameRelicMechanismSystem?.entries(hooks,"eventResolved",eventContext)||[];
+    const relicResult=global.GameRelicMechanismSystem?.commitHook(run,hooks,"eventResolved",{
+      transactionId:`${key}:relic`,context:eventContext
+    },draft=>{
+      let currency=0,fragments=0;
+      for(const entry of draft.entries){
+        if(entry.action!=="forfeitReward")continue;
+        currency+=Math.max(0,Number(global.GameRelicMechanismSystem.levelValue(entry,"currency"))||0);
+        if(firstForfeit)fragments+=Math.max(0,Number(entry.fragment)||0);
+      }
+      run.currency+=currency;
+      run.fragments+=fragments;
+      return {currency,fragments};
+    });
+    if(firstForfeit&&relicResult!==false)run.relicEventForfeitUsed=true;
+    if(relicResult!==false)global.GameRelicV032Runtime?.revealTicketIntel(run,eventEntries);
     if(mechanismSource)global.GameRelicMechanismSystem.addSource(run,mechanismSource);
     run.resolvedEventKeys.push(key);
     return true;
@@ -212,9 +304,12 @@
 
   function resolveRest(run, choice, handlers = {}) {
     if (!run || run.phase !== "rest" || run.restHistory.some(item => item.nodeId === run.route?.selectedNodeId)) return false;
+    const first=run.restHistory.length===0,removedCard=choice==="remove";
+    const restContext={removedCard,first,choice};
     let result = null;
     if (choice === "remove") result = typeof handlers.removeCard === "function" && handlers.removeCard() !== false ? {choice} : null;
-    if (choice === "upgrade") result = upgradeArtifact(run) || null;
+    if (choice === "upgrade") result = upgradeArtifact(run, handlers.artifactId || null,false,
+      global.GameRelicV032Runtime?.restCalibrationDiscount(run,restContext)||0) || null;
     if (choice === "protect") result = typeof handlers.protectCard === "function" && handlers.protectCard() !== false ? {choice} : null;
     if (choice === "scout") {
       const gain = 20 + (combinedEffects(run).restCurrency || 0);
@@ -226,10 +321,13 @@
       result = {choice, research: 1};
     }
     if (!result) return false;
-    const removedCard=choice==="remove";
-    const first=run.restHistory.length===0;
     const relicCurrency=global.GameRelicMechanismSystem?.applyNumber(combinedEffects(run).relicHooks,"restResolved",0,{removedCard,first})||0;
     if(relicCurrency){run.currency+=relicCurrency;result.relicCurrency=relicCurrency;}
+    const primedInk=global.GameRelicV032Runtime?.afterRest(run,restContext)||0;
+    if(primedInk)result.primedInk=primedInk;
+    const v033=global.GameRelicV033Runtime?.afterRest(run,restContext);
+    if(v033?.currency)result.relicCurrency=(result.relicCurrency||0)+v033.currency;
+    if(v033?.revealed)result.revealedEdge=true;
     run.restHistory.push({nodeId: run.route?.selectedNodeId || `rest-${run.restHistory.length}`, ...result});
     return result;
   }
@@ -322,7 +420,8 @@
   }
 
   global.GameOuterProgressionSystem = Object.freeze({
-    combinedEffects, addArtifact, deterministicArtifact, upgradeArtifact, canUpgradeArtifact, grantEliteArtifact, resolveReward,
+    combinedEffects, addArtifact, canAddArtifact, deterministicArtifact, upgradeArtifact, canUpgradeArtifact,
+    prepareEliteArtifact, grantEliteArtifact:prepareEliteArtifact, eliteArtifactReward, claimEliteArtifact, declineEliteArtifact, hasPendingEliteArtifact, resolveReward,
     buildShopStock, buyShopItem, buyShopService, buyRouteIntel, canApplyEventChoice,
     applyEventChoice, resolveRest, facilityCost, upgradeFacility, convertResearch, unlockProfileContent,
     roomStage, scheduleReturnDialogues, currentScheduledDialogue, completeScheduledDialogue

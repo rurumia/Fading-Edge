@@ -24,6 +24,12 @@
     },
     targetScore({def, target, context}) {
       if(def.name==="绿鳞迷宫")return [context.controlNear(target,0,6),-context.distanceToEnemy(target)];
+      if(def.name==="移花接木"){
+        const construct=context.unitValue(target?.first);
+        const enemy=context.unitValue(target?.second);
+        const distance=target?.first&&target?.second?hexDistance(target.first.cell,target.second.cell):0;
+        return [enemy*2-construct,distance,target?.second?.hp||0];
+      }
       if(def.target==="summon"){
         const distance=context.distanceToEnemy(target);
         if(def.tags?.includes("陷阱"))return [-Math.abs(distance-3),context.targetFriendly(target)?1:0];

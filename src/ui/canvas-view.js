@@ -78,7 +78,7 @@ function setupCanvas(){
     if(B?.selected?.kind==="skill"&&skill?.id==="closeReading"||areaCard?.shape==="circle"){
       const rect=overlayCanvas.getBoundingClientRect();
       const center=continuousCamera.screenToWorld({x:e.clientX-rect.left,y:e.clientY-rect.top});
-      const radiusU=areaCard?.radiusU??FINE_CONTINUOUS_RADIUS.study;
+      const radiusU=areaCard?.radiusU??GameRoleSkillAugmentationSystem.studyRadius(B,B.player.owner,FINE_CONTINUOUS_RADIUS.study);
       const valid=areaCard?validateTarget(B.selected.def,1,center):canUseCloseReadingAt(center,B.player);
       B._targetPreview={kind:"circle",center,radiusU,valid};
     }else if(B?._targetPreview)B._targetPreview=null;
@@ -134,11 +134,11 @@ function formatUnitCardStat(value){
   return Number.isInteger(number)?String(number):number.toFixed(1).replace(/\.0$/,"");
 }
 
-function unitCardStatHtml(label,current,base){
+function unitCardStatHtml(label,current,base,showDelta=true){
   const normalizedCurrent=Math.round((Number(current)||0)*10)/10;
   const normalizedBase=Math.round((Number(base)||0)*10)/10;
   const delta=Math.round((normalizedCurrent-normalizedBase)*10)/10;
-  const change=Math.abs(delta)<.05?"":` <span class="unit-stat-delta ${delta>0?"positive":"negative"}">(${delta>0?"+":""}${formatUnitCardStat(delta)})</span>`;
+  const change=!showDelta||Math.abs(delta)<.05?"":` <span class="unit-stat-delta ${delta>0?"positive":"negative"}">(${delta>0?"+":""}${formatUnitCardStat(delta)})</span>`;
   return `<span class="card-stat"><b>${label}</b> ${formatUnitCardStat(normalizedCurrent)}${change}</span>`;
 }
 
@@ -173,7 +173,8 @@ function unitHoverFooter(unit){
     unitCardStatHtml("攻",current.attack,base.attack),
     unitCardStatHtml("耐",current.hp,base.hp),
     unitCardStatHtml("移",current.move,base.move),
-    unitCardStatHtml("涂",current.paint,base.paint)
+    unitCardStatHtml("涂",current.paint,base.paint),
+    unitCardStatHtml("盾",Math.max(0,Number(unit.shield)||0),0,false)
   ].join("");
 }
 
@@ -219,32 +220,15 @@ function mapItemAtHoverPoint(screenPoint){
   )})).filter(entry=>entry.distance<=1).sort((left,right)=>left.distance-right.distance)[0]?.item||null;
 }
 
-function mapItemSpriteStyle(frame){
-  const column=frame%GameMapItemSystem.atlasColumns,row=Math.floor(frame/GameMapItemSystem.atlasColumns);
-  const x=column/(GameMapItemSystem.atlasColumns-1)*100;
-  const y=row/(GameMapItemSystem.atlasRows-1)*100;
-  return `--map-item-x:${x}%;--map-item-y:${y}%`;
-}
-
 function mapItemHoverHtml(item){
   const definition=GameMapItemSystem.get(item.typeId);
   const claimant=B.units.find(unit=>!unit.dead&&unit.id===item.claimantUnitId);
-  return `<article class="map-item-hover">
-    <div class="map-item-sprite" style="${mapItemSpriteStyle(definition.frame)}"></div>
-    <div><span class="card-meta">临时战场物品</span><h3>${definition.name}</h3>
-      <p>${definition.description}</p>
-      <p><b>持续占领 ${item.progress}/${item.required}</b>${claimant?` · ${ownerName(claimant.owner)}「${claimant.name}」`:""}</p></div>
-  </article>`;
+  return GameMapItemView.itemHoverCard(definition,item,claimant);
 }
 
 function beastHoverHtml(unit){
   const current=currentUnitStats(unit);
-  return `<article class="map-item-hover">
-    <div class="map-item-sprite" style="${mapItemSpriteStyle(GameMapItemSystem.beastFrame)}"></div>
-    <div><span class="card-meta">中立战场生物</span><h3>${unit.name}</h3>
-      <p>缓慢移动且没有攻击性。每次行动后清除附近的敌方墨迹。</p>
-      <p><b>攻击 ${current.attack} · 耐久 ${current.hp}/${current.maxHp} · 移动 ${current.move} · 涂色 ${current.paint}</b></p></div>
-  </article>`;
+  return GameMapItemView.beastHoverCard(unit,current);
 }
 
 function summonIntentAtHoverPoint(screenPoint){
@@ -262,16 +246,7 @@ function wellHoverDefinition(){
 }
 
 function positionUnitHoverCard(event){
-  const gap=14,margin=8;
-  const width=unitHoverCard.offsetWidth,height=unitHoverCard.offsetHeight;
-  const rightSpace=innerWidth-event.clientX-gap,leftSpace=event.clientX-gap;
-  const bottomSpace=innerHeight-event.clientY-gap,topSpace=event.clientY-gap;
-  const placeRight=rightSpace>=width||rightSpace>=leftSpace;
-  const placeBelow=bottomSpace>=height||bottomSpace>=topSpace;
-  const left=placeRight?event.clientX+gap:event.clientX-width-gap;
-  const top=placeBelow?event.clientY+gap:event.clientY-height-gap;
-  unitHoverCard.style.left=`${Math.max(margin,Math.min(innerWidth-width-margin,left))}px`;
-  unitHoverCard.style.top=`${Math.max(margin,Math.min(innerHeight-height-margin,top))}px`;
+  GameHoverCardView.positionElement(unitHoverCard,{event,defaultWidth:238,defaultHeight:360});
 }
 
 function intentDefinition(intent){
@@ -330,7 +305,7 @@ function updateUnitHoverCard(event){
   const unit=unitAtHoverPoint(screenPoint);
   if(unit){
     const base=unitBaseStats(unit),current=currentUnitStats(unit);
-    const signature=["unit",current.attack,current.hp,current.maxHp,current.move,current.paint,base.attack,base.hp,base.move,base.paint].join(":");
+    const signature=["unit",current.attack,current.hp,current.maxHp,current.move,current.paint,unit.shield,base.attack,base.hp,base.move,base.paint].join(":");
     if(unitHoverState.id!==unit.id||unitHoverState.signature!==signature){
       const definition=unitHoverDefinition(unit);
       unitHoverCard.innerHTML=unit.neutralBeast?beastHoverHtml(unit):
@@ -439,7 +414,8 @@ function canvasClick(e){
     playSelectedCard(target);
   }else if(B.selected?.kind==="skill"){
     const skill=roleDef(B.player.role)?.skill;
-    if(skill?.target!=="hand")executeSkill(skill?.id==="closeReading"?worldPoint:skill?.target==="cell"?c:unitAt(c));
+    const reverseFlight=skill?.id==="tailwind"&&GameRoleSkillAugmentationSystem.active(B,"sina-reverse-gale")&&c?.air?.owner===1;
+    if(skill?.target!=="hand")executeSkill(skill?.id==="closeReading"?worldPoint:skill?.target==="cell"?c:reverseFlight?c.air:unitAt(c));
   }else if(B.selected?.kind==="dive"){
     finishDive(c);
   }else if(B.selected?.kind==="swap"){

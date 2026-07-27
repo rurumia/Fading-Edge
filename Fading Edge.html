@@ -13,7 +13,7 @@
 
 <section id="menu" class="screen active center-screen">
   <div class="title">褪色边缘</div>
-  <div class="subtitle">纸墨、书灵与区域控制 · v0.3.0</div>
+  <div class="subtitle">纸墨、书灵与区域控制 · v0.3.4</div>
   <div class="menu-actions">
     <button onclick="beginOuterJourney()">进入法师之塔</button>
     <button id="continueRunButton" onclick="continueOuterJourney()" hidden>继续本次观测</button>
@@ -26,7 +26,38 @@
   <section class="changelog" aria-label="更新日志">
     <div class="changelog-header"><h2>更新日志</h2></div>
     <article class="changelog-entry">
-      <time datetime="2026-07-26">2026-07-26 · v0.3.0 正式完成版</time>
+      <time datetime="2026-07-27">2026-07-27 · v0.3.4 角色技能校准</time>
+      <ul>
+        <li>四名角色各新增 3 项机制型技能校准，由以太提炼室 I–III 级依次解锁。</li>
+        <li>校准可在局外构筑页和大厅出发前切换；进入观测后锁定，本局查看构筑时只显示快照。</li>
+        <li>以太提炼室 IV 级开放 4 件角色专属技能珍遗，第二层 Boss 后优先提供当前角色对应珍遗。</li>
+        <li>技能珍遗支持重复获得升级与满级退池；新增图标由 dogapi 调用 gpt-image-2 制作。</li>
+        <li>阿丽莎「倒刺牵线」的技能假人会牵引触发者；归档、飞行、精研与假人规则均通过独立接口结算。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-27">2026-07-27 · v0.3.3 房间调查与遗珍全池</time>
+      <ul>
+        <li>五个角色房间改为完整 CG 调查界面；每房间三处物件热点会按访客角色与环境阶段给出不同互动。</li>
+        <li>16 件旧藏迁移为精确三级规则，9 件新增遗珍正式进入获取池，40 件遗珍统一使用版本 3 规则。</li>
+        <li>新增遗珍战斗运行时，接入 0.1 攻击、狂热减费、墨井反攻、区域施法、行动逻辑编队与召唤成长。</li>
+        <li>三联星盘在路线中提供可延后确认的校准选择；第二层与第三层 Boss 使用第 3、4 级战斗校正。</li>
+        <li>20735「区域净化协议」自动落点改为比较敌方墨迹密度、己方损失与净面积差收益。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-27">2026-07-27 · v0.3.2 锚室与资源结算</time>
+      <ul>
+        <li>新增紧急检验、锚藏、委托、开局与层间锚室；商店库存、服务价格和层级战斗收益按节点独立保存。</li>
+        <li>遗珍机制扩展为 41 个模块化接口，首批 15 件遗珍完成三级校准；休整与付费事件均先选择具体遗珍。</li>
+        <li>所有遗珍查看界面支持悬停查看 I-III 效果并高亮当前等级；局内顶部统一显示构筑、遗珍和五类资源。</li>
+        <li>观测结算按路线、节点、遗珍、塔币与占领面积形成最高 200 点基础收益；观测深度提供最高 2 倍倍率，最高难度封顶 400。</li>
+        <li>存在锚点、记忆回想、塔币、研究与残页图标由 dogapi 调用 gpt-image-2 制作并接入资源说明。</li>
+        <li>修复结算收起入口消失，并在书灵悬停卡属性栏增加实时护盾层数。</li>
+      </ul>
+    </article>
+    <article class="changelog-entry">
+      <time datetime="2026-07-27">2026-07-27 · v0.3.1 三层星图版</time>
       <ul>
         <li>补齐 40 个通用事件与 16 个角色事件，三幕六类节点内容达到正式门禁。</li>
         <li>四名角色分别拥有公开规则的章节检验 Boss；艾丽特终雨检验、第二周目预案与三个结局保持独立。</li>
@@ -160,6 +191,9 @@
       <h2>起始协议</h2>
       <div id="protocolOptions" class="protocol-options"></div>
       <hr>
+      <h2>技能校准</h2>
+      <div id="deckSkillAugmentOptions" class="skill-augment-options"></div>
+      <hr>
       <h2>狂热设置</h2>
       <p>自动出牌按优先级 <b>0 → 9</b>。</p>
       <p>无法出牌时，自动牺牲按 <b>9 → 0</b>。</p>
@@ -195,7 +229,8 @@
         <div><p class="eyebrow">观测深度</p><div id="observationDepthOptions" class="segmented-options"></div></div>
         <div class="challenge-depth-control"><p class="eyebrow">挑战深度 <b id="challengeDepthValue">0</b></p><input id="challengeDepthInput" type="range" min="0" max="10" step="1" value="0" oninput="previewChallengeDepth(this.value)" onchange="selectChallengeDepth(this.value)"><button onclick="openChallengeArchive()">规则与残局</button></div>
       </section>
-      <section class="hall-facilities"><div class="section-heading"><p class="eyebrow">塔内建设</p><div><button onclick="openFormalArchive()">正式档案台</button><button onclick="openReleaseReadinessReport()">平衡报告</button><button onclick="openMemoryArchive()">回想与证明</button></div></div><div id="hallFacilityGrid"></div></section>
+      <section class="hall-skill-augment" aria-label="出发前技能校准"><div class="section-heading"><div><p class="eyebrow">技能校准</p><h2>出发前确认</h2></div><span>进入观测后锁定</span></div><div id="hallSkillAugmentOptions" class="skill-augment-options hall-skill-options"></div></section>
+      <section class="hall-facilities"><div class="section-heading"><p class="eyebrow">塔内建设</p><div><button onclick="openFormalArchive()">正式档案台</button><button onclick="openReleaseReadinessReport()">平衡报告</button><button onclick="openMemoryArchive()">回想与证明</button><button id="developerResourceButton" class="developer-command" onclick="openDeveloperResourcePanel()">开发者作弊</button></div></div><div id="hallFacilityGrid"></div></section>
       <section class="hall-rooms"><p class="eyebrow">人物房间</p><div id="hallRoomSummary"></div></section>
     </div>
     <section class="foundation-status" aria-label="建塔期记录">
@@ -229,8 +264,33 @@
     <div id="routeMap" class="route-map" aria-label="本次观测路线图"></div>
     <footer class="outer-footer">
       <span id="routeProgressText"></span>
-      <button onclick="showScreen('menu')">返回主菜单</button>
+      <div class="route-footer-actions"><button onclick="showScreen('menu')">返回主菜单</button><button class="danger-command" onclick="openRunAbandonConfirmation('route')">结束观测并回塔</button></div>
     </footer>
+  </div>
+</section>
+
+<section id="anchorScreen" class="screen outer-screen anchor-screen">
+  <div class="outer-shell compact-shell">
+    <header class="outer-header"><div><p id="anchorRewardLabel" class="eyebrow">层间锚室</p><h1 id="anchorRewardTitle">固定一件锚印遗珍</h1></div><div class="resource-readout">塔币 <b id="anchorCurrency">0</b></div></header>
+    <p id="anchorRewardPreview" class="event-copy"></p>
+    <div id="anchorRewardChoices" class="artifact-shop-grid"></div>
+  </div>
+</section>
+
+<section id="cacheScreen" class="screen outer-screen cache-screen">
+  <div class="outer-shell compact-shell">
+    <header class="outer-header"><div><p class="eyebrow">锚藏节点</p><h1 id="cacheTitle">未登记锚藏</h1></div><div class="resource-readout">塔币 <b id="cacheCurrency">0</b></div></header>
+    <p class="event-copy">锚藏只允许提交一项处理。所有代价与收益在确认前公开。</p>
+    <div id="cacheChoices" class="choice-list"></div>
+  </div>
+</section>
+
+<section id="commissionScreen" class="screen outer-screen commission-screen">
+  <div class="outer-shell compact-shell">
+    <header class="outer-header"><div><p class="eyebrow">路线委托</p><h1 id="commissionTitle">边界委托台</h1></div><div class="resource-readout">塔币 <b id="commissionCurrency">0</b></div></header>
+    <p id="commissionCopy" class="event-copy"></p>
+    <div id="commissionReward" class="settlement-reward"></div>
+    <button class="primary-command" onclick="acceptOuterCommission()">接受委托并继续</button>
   </div>
 </section>
 
@@ -287,6 +347,7 @@
       <div><span>事件</span><b id="summaryEvents"></b></div><div><span>最终卡组</span><b id="summaryDeck"></b></div>
     </div>
     <div id="summaryRoute" class="summary-route"></div>
+    <div id="summaryScore" class="summary-score"></div>
     <footer class="outer-footer"><span>确认后将永久写入存在锚点和记忆回想。</span><button class="primary-command" onclick="applyOuterSettlement()">确认观测记录</button></footer>
   </div>
 </section>
@@ -329,6 +390,7 @@
       <canvas id="spineCanvas" data-battlefield-layer="spine" aria-hidden="true"></canvas>
       <canvas id="overlayCanvas" data-battlefield-layer="overlay" aria-label="连续卷轴战场"></canvas>
       <div id="fieldHint">滚轮缩放 · 中键/左键空白处拖动画面 · Space 居中</div>
+      <div id="territoryProgress" class="territory-progress" aria-label="战场占领比例"></div>
       <div id="fieldCoordinates" hidden aria-live="polite"></div>
       <div id="archiveDock" class="archive-dock" hidden></div>
       <button id="battleResultDock" class="battle-result-dock" type="button" hidden
@@ -441,30 +503,48 @@ window.GameSpineAssetsReady=new Promise((resolve,reject)=>{
 <script src="src/engine/disorder-storm-system.js"></script>
 <script src="src/engine/map-rules.js"></script>
 <script src="src/engine/relic-mechanism-system.js"></script>
+<script src="src/engine/role-skill-augmentation-system.js"></script>
+<script src="src/engine/battle-relic-bridge.js"></script>
 <script src="src/engine/map-item-system.js"></script>
 <script src="src/engine/spirit-action-strategies.js"></script>
 <script src="src/engine/spirit-action-policy.js"></script>
+<script src="src/engine/run-route-generator.js"></script>
 <script src="src/engine/run-route-system.js"></script>
 <script src="src/engine/presentation-settings-system.js"></script>
 <script src="src/engine/intent-preview-system.js"></script>
 <script src="src/engine/narrative-playback-system.js"></script>
 <script src="src/engine/release-readiness-system.js"></script>
 <script src="src/engine/formal-archive-system.js"></script>
+<script src="src/content/artifact-catalog-v031.js"></script>
+<script src="src/content/run-node-content-v032.js"></script>
 <script src="src/content/outer-loop-content.js"></script>
+<script src="src/content/room-interaction-content-v033.js"></script>
 <script src="src/content/tower-foundation-content.js"></script>
 <script src="src/content/trace-content.js"></script>
 <script src="src/content/self-proof-content.js"></script>
 <script src="src/content/narrative-knowledge-content.js"></script>
 <script src="src/engine/narrative-knowledge-system.js"></script>
+<script src="src/engine/room-interaction-system.js"></script>
 <script src="src/engine/tower-foundation-system.js"></script>
 <script src="src/engine/trace-evidence-system.js"></script>
+<script src="src/engine/battle-opening-resource-system.js"></script>
 <script src="src/engine/trace-boss-system.js"></script>
 <script src="src/engine/self-proof-system.js"></script>
 <script src="src/engine/elit-boss-system.js"></script>
 <script src="src/engine/chapter-boss-system.js"></script>
 <script src="src/engine/observation-challenge-system.js"></script>
 <script src="src/engine/enemy-enhancement-system.js"></script>
+<script src="src/engine/boss-challenge-enhancement-system.js"></script>
+<script src="src/engine/artifact-pool-system.js"></script>
+<script src="src/engine/run-node-system.js"></script>
+<script src="src/engine/interfloor-reward-system.js"></script>
+<script src="src/engine/shop-inventory-system.js"></script>
+<script src="src/engine/event-artifact-offer-system.js"></script>
 <script src="src/engine/outer-progression-system.js"></script>
+<script src="src/engine/relic-v032-runtime.js"></script>
+<script src="src/engine/relic-v033-runtime.js"></script>
+<script src="src/engine/run-settlement-score-system.js"></script>
+<script src="src/engine/developer-resource-system.js"></script>
 <script src="src/engine/outer-loop.js"></script>
 <script src="src/engine/save-system.js"></script>
 <script src="src/content/character-20735.js"></script>
@@ -473,18 +553,25 @@ window.GameSpineAssetsReady=new Promise((resolve,reject)=>{
 <script src="src/content/effects-alisa.js"></script>
 <script src="src/ui/archive-view.js"></script>
 <script src="src/ui/discard-selection-view.js"></script>
+<script src="src/ui/hover-card-view.js"></script>
 <script src="src/ui/map-item-view.js"></script>
 <script src="src/app/core.js"></script>
 <script src="src/content/card-catalog.js"></script>
 <script src="src/ui/deck-room-view.js"></script>
+<script src="src/ui/artifact-inspector-view.js"></script>
+<script src="src/ui/route-map-view.js"></script>
+<script src="src/ui/room-cg-view.js"></script>
 <script src="src/ui/outer-loop-view.js"></script>
+<script src="src/ui/run-resource-view.js"></script>
 <script src="src/ui/run-loadout-view.js"></script>
+<script src="src/ui/territory-progress-view.js"></script>
 <script src="src/engine/battle-setup.js"></script>
 <script src="src/engine/entity-system.js"></script>
 <script src="src/engine/map-item-runtime.js"></script>
 <script src="src/engine/turn-engine.js"></script>
 <script src="src/engine/player-actions.js"></script>
 <script src="src/content/base-effects.js"></script>
+<script src="src/ai/area-purge-targeting.js"></script>
 <script src="src/engine/card-ai.js"></script>
 <script src="src/ai/strategy-registry.js"></script>
 <script src="src/ai/strategy-sina.js"></script>

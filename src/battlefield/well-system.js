@@ -5,6 +5,7 @@
 
   function create(options) {
     const field = options.paintField;
+    const regions = options.regions || null;
     const entities = options.entities;
     const random = options.random || Math.random;
     const wells = [];
@@ -38,7 +39,7 @@
     }
 
     function ringControl(well) {
-      return GameWellControlSystem.ringControl(field, well.position, well);
+      return GameWellControlSystem.ringControl(field, well.position, {...well,regions});
     }
 
     function update() {

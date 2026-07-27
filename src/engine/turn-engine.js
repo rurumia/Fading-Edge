@@ -40,6 +40,8 @@ async function startTurn(owner){
 
   const s=side(owner);
   s.sacrifices=0;s.spellRefunds=0;s.landedThisTurn=false;
+  s.overclockArchiveUsed=false;
+  GameRoleSkillAugmentationSystem.tickOverclockCooldown(s);
   s.playedAggressive=false;s.bonusPlayAfterSacrifice=false;
   s.freeSacrifices=0;
   GameModifierSystem.startTurn(s);
@@ -62,15 +64,9 @@ async function startTurn(owner){
   catch(error){reportTurnError(`${ownerName(owner)}墨井产出`,error)}
   try{processTurnStartResources(owner)}catch(error){reportTurnError(`${ownerName(owner)}回合开始资源结算`,error)}
   try{GameTraceBossSystem?.applyTurnStart(B,owner,{gainInk,log:addLog})}catch(error){reportTurnError("第二周目预案校正",error)}
-  if(owner===1){
-    s.ownerTurnNumber=(s.ownerTurnNumber||0)+1;
-    if(s.ownerTurnNumber===4&&s.relicTemporaryCap){
-      s.cap=Math.max(0,s.cap-s.relicTemporaryCap);
-      s.ink=Math.min(s.ink,s.cap);
-      addLog("冷启动拨片的临时墨水上限已经撤销。","s");
-      s.relicTemporaryCap=0;
-    }
-  }
+  s.ownerTurnNumber=(s.ownerTurnNumber||0)+1;
+  try{GameRelicV032Runtime?.applyTurnStart(B,owner,s.ownerTurnNumber,{log:addLog})}
+  catch(error){reportTurnError(`${ownerName(owner)}遗珍回合开始结算`,error)}
   try{processStatuses(owner)}catch(error){reportTurnError(`${ownerName(owner)}状态推进`,error)}
   try{drawTo(s,5)}catch(error){reportTurnError(`${ownerName(owner)}补牌`,error)}
 
@@ -187,6 +183,8 @@ async function resolveTurn(owner){
   try{updateWells()}catch(error){reportTurnError("墨井结算",error)}
   try{cleanupDead()}catch(error){reportTurnError("离场清理",error)}
   try{GameElitBossSystem?.applyTurnEnd(B,owner,{damage,log:addLog})}catch(error){reportTurnError("终雨检验结算",error)}
+  try{GameRelicV032Runtime?.applyTurnEnd(B,owner,side(owner).ownerTurnNumber)}
+  catch(error){reportTurnError(`${ownerName(owner)}遗珍回合结束结算`,error)}
 
   B.global++;
   if(B.global%2===0){
@@ -292,7 +290,6 @@ function processArchiveEnd(owner){
     const discardRule=discardRuleForCard(def,target);
     const discardInstances=discardRule?GameDiscardSelectionSystem.choose(s,instance,discardRule):[];
     const canDiscard=!discardRule||GameDiscardSelectionSystem.validate(s,instance,discardRule,discardInstances);
-    s.discard.push(instance);
     if(targetValid&&canDiscard){
       if(discardRule){
         const discarded=GameDiscardSelectionSystem.commit(s,instance,discardRule,discardInstances);
@@ -301,9 +298,18 @@ function processArchiveEnd(owner){
       markCardPlayed(s,def);
       executeCard(def,owner,target,{sourceInstance:instance,archived:true,archiveSource:entry.source});
       refundSpellSystems(owner,def);
+      if(entry.source==="skill"&&GameRoleSkillAugmentationSystem.releasedArchiveRecycles(B,owner))s.draw.unshift(instance);
+      else s.discard.push(instance);
+      if(owner===1&&entry.source==="skill"&&GameRoleSkillAugmentationSystem.artifactLevel(B,"20735")>=2)gainInk(s,1,"并行归档核");
       addLog(`${ownerName(owner)}的归档牌「${def.name}」在锁定目标免费发动。`,owner===1?"p":"e");
-    }else if(!targetValid)addLog(`归档牌「${def.name}」的锁定目标已失效，进入弃牌堆且未产生效果。`,"s");
-    else addLog(`归档牌「${def.name}」没有足够的可弃手牌，进入弃牌堆且未产生效果。`,"s");
+    }else if(!targetValid&&entry.source==="skill"&&GameRoleSkillAugmentationSystem.invalidArchiveReturns(B,owner)){
+      s.hand.push(instance);
+      addLog(`归档牌「${def.name}」的锁定目标失效，校验回退使其返回手牌。`,"s");
+    }else{
+      s.discard.push(instance);
+      if(!targetValid)addLog(`归档牌「${def.name}」的锁定目标已失效，进入弃牌堆且未产生效果。`,"s");
+      else addLog(`归档牌「${def.name}」没有足够的可弃手牌，进入弃牌堆且未产生效果。`,"s");
+    }
     drawTo(s,5);
   });
 }

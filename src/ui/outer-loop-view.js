@@ -291,6 +291,28 @@ function selectStartProtocol(protocolId) {
   renderProtocolSelection();
 }
 
+function renderSkillAugmentSelection(rootId){
+  const root=document.getElementById(rootId);
+  if(!root||!run.role)return;
+  const selected=GameRoleSkillAugmentationSystem.selected(profileState,run.role);
+  const level=GameRoleSkillAugmentationSystem.facilityLevel(profileState);
+  root.innerHTML=GameRoleSkillAugmentationSystem.options(profileState,run.role).map(option=>{
+    const unlocked=option.id===null||option.unlocked;
+    const active=(option.id||null)===(selected||null);
+    return `<button type="button" class="skill-augment-option ${active?"selected":""}" ${unlocked?`onclick="selectRoleSkillAugment('${option.id||"standard"}')"`:"disabled"} aria-pressed="${active}"><b>${option.name}${unlocked?"":` · 提炼室 ${option.unlockLevel} 级解锁`}</b><span>${option.description}</span></button>`;
+  }).join("")+`<p class="skill-augment-facility-note">以太提炼室 ${level}/4 · I–III级依次开放校准，IV级开放 Boss 技能遗珍。</p>`;
+}
+
+function selectRoleSkillAugment(id){
+  if(outerRunState&&outerRunState.phase!=="hall")return false;
+  const normalized=id==="standard"?null:id;
+  if(!GameRoleSkillAugmentationSystem.select(profileState,run.role,normalized))return false;
+  persistOuterLoop();
+  renderSkillAugmentSelection("deckSkillAugmentOptions");
+  renderSkillAugmentSelection("hallSkillAugmentOptions");
+  return true;
+}
+
 function enterMageHall() {
   if (!run.role || !run.decks[run.role]?.length) return;
   showScreen("hall");
@@ -321,6 +343,7 @@ function renderMageHall() {
   document.getElementById("selfProofProgress").textContent=`${selfProof.completed} / ${selfProof.total}`;
   document.getElementById("genesisBlueprintButton").hidden=profileState.selfProof?.genesisProject?.status!=="planned";
   renderObservationSettings();
+  renderSkillAugmentSelection("hallSkillAugmentOptions");
   document.getElementById("hallFacilityGrid").innerHTML = OUTER_CONTENT.facilities.map(def => {
     const level = profileState.facilities[def.id] || 0;
     return `<button type="button" class="hall-facility ${level ? "repaired" : ""}" onclick="openHallFacility('${def.id}')"><img src="${def.asset}" alt=""><span><b>${def.name}</b><small>${level ? `等级 ${level} · ${def.levels[level - 1]}` : "等待建设"}</small></span></button>`;
@@ -336,6 +359,41 @@ function renderMageHall() {
     const stageName = view.identityKnown ? room.stages[stage - 1] : view.stageName;
     return `<button type="button" class="room-stage-${stage}" onclick="openHallRoom('${room.id}')"><b>${view.name}</b><small>${view.organization} · ${stageName}</small></button>`;
   }).join("");
+}
+
+function openDeveloperResourcePanel(message=""){
+  const selectedRole=run.role&&ROLE_IDS.includes(run.role)?run.role:ROLE_IDS[0];
+  const options=ROLE_IDS.map(role=>`<option value="${role}" ${role===selectedRole?"selected":""}>${ROLE_NAME[role]}</option>`).join("");
+  openModal(`<div class="developer-resource-panel"><p class="eyebrow">开发者工具</p><h1>写入塔内资源</h1><p>数值会直接加入当前存档。存在锚点、研究资料与残页属于法师塔；记忆回想写入下方指定角色。</p>${message?`<p class="developer-resource-result">${message}</p>`:""}<div class="developer-resource-grid">
+    <label><span>存在锚点</span><input id="developerAnchors" type="number" min="0" max="${GameDeveloperResourceSystem.MAX_GRANT}" step="1" value="0" inputmode="numeric"></label>
+    <label><span>记忆回想</span><input id="developerMemories" type="number" min="0" max="${GameDeveloperResourceSystem.MAX_GRANT}" step="1" value="0" inputmode="numeric"></label>
+    <label><span>研究资料</span><input id="developerResearch" type="number" min="0" max="${GameDeveloperResourceSystem.MAX_GRANT}" step="1" value="0" inputmode="numeric"></label>
+    <label><span>残页</span><input id="developerFragments" type="number" min="0" max="${GameDeveloperResourceSystem.MAX_GRANT}" step="1" value="0" inputmode="numeric"></label>
+    <label class="developer-memory-role"><span>回想归属角色</span><select id="developerMemoryRole">${options}</select></label>
+  </div><div class="modal-actions"><button onclick="closeModal()">完成</button><button class="primary-command" onclick="grantDeveloperResources()">发放资源</button></div></div>`);
+}
+
+function grantDeveloperResources(){
+  const value=id=>document.getElementById(id)?.value||0;
+  const result=GameDeveloperResourceSystem.grant(profileState,{
+    role:value("developerMemoryRole"),anchors:value("developerAnchors"),memories:value("developerMemories"),
+    research:value("developerResearch"),fragments:value("developerFragments")
+  });
+  if(!result)return false;
+  if(!result.applied){
+    openDeveloperResourcePanel("未填写可发放的正整数。");
+    return false;
+  }
+  if(result.grants.memories>0)GameOuterProgressionSystem.unlockProfileContent(profileState,result.role);
+  GameNarrativeKnowledgeSystem.evaluate(profileState);
+  persistOuterLoop();
+  renderMageHall();
+  const entries=[
+    ["存在锚点",result.grants.anchors],["记忆回想",result.grants.memories],
+    ["研究资料",result.grants.research],["残页",result.grants.fragments]
+  ].filter(([,amount])=>amount>0).map(([label,amount])=>`${label} +${amount}`);
+  openDeveloperResourcePanel(`已写入：${entries.join(" · ")}`);
+  return true;
 }
 
 function renderObservationSettings() {
@@ -440,7 +498,7 @@ function openFormalArchive(tab="runs"){
     const cards=ROLE_IDS.flatMap(role=>(CARDS[role]||[]).map(card=>({role,card,seen:seenRoles.has(role)})));
     const discoveredEvents=new Set(profileState.discoveredEventIds||[]);
     const knownEventCount=OUTER_EVENTS.filter(item=>discoveredEvents.has(item.id)).length;
-    body=`<div class="codex-summary"><span>角色 ${seenRoles.size} / ${ROLE_IDS.length}</span><span>卡牌 ${cards.filter(item=>item.seen).length} / ${cards.length}</span><span>遗珍 ${profileState.ownedArtifacts.length} / ${OUTER_CONTENT.artifacts.length}</span><span>事件 ${knownEventCount} / ${OUTER_EVENTS.length}</span></div><div class="codex-restoration"><span>残页可用于恢复一项尚未发现的事件记录。当前残页：${profileState.resources.fragments}</span><button ${profileState.resources.fragments<1||knownEventCount>=OUTER_EVENTS.length?"disabled":""} onclick="restoreFormalEventRecord()">消耗 1 残页复原</button></div><h2>角色与检验</h2><div class="codex-grid codex-role-grid">${ROLE_IDS.map(role=>`<section class="${seenRoles.has(role)?"seen":"locked"}"><b>${seenRoles.has(role)?ROLE_NAME[role]:"未登记角色"}</b><span>${seenRoles.has(role)?`${CARDS[role].length} 张卡牌 · 角色检验「${GameChapterBossSystem.forRole(role)?.name}」`:"在正式观测中相遇后登记"}</span></section>`).join("")}</div><h2>卡牌记录</h2><div class="codex-grid codex-card-grid">${cards.map(({role,card,seen})=>`<section class="${seen?"seen":"locked"}"><b>${seen?card.name:"未登记卡牌"}</b><span>${seen?`${ROLE_NAME[role]} · ${card.cost/2} 墨水 · ${card.type}<br>${card.text}`:"与对应角色交战后登记"}</span></section>`).join("")}</div><h2>锚印遗珍</h2><div class="codex-grid codex-artifact-grid">${OUTER_CONTENT.artifacts.map(item=>{const seen=profileState.ownedArtifacts.includes(item.id);return `<section class="${seen?"seen":"locked"}"><b>${seen?item.name:"未登记遗珍"}</b><span>${seen?`${item.rarity||"记录"} · ${item.description}`:"通过事件、精英或商店取得后登记"}</span></section>`}).join("")}</div><h2>事件记录</h2><div class="codex-grid codex-event-grid">${OUTER_EVENTS.map(item=>{const seen=discoveredEvents.has(item.id);return `<section class="${seen?"seen":"locked"}"><b>${seen?item.title:"未复原事件"}</b><span>${seen?item.copy:"完成该事件，或消耗残页复原记录"}</span></section>`}).join("")}</div>`;
+  body=`<div class="codex-summary"><span>角色 ${seenRoles.size} / ${ROLE_IDS.length}</span><span>卡牌 ${cards.filter(item=>item.seen).length} / ${cards.length}</span><span>遗珍 ${profileState.ownedArtifacts.length} / ${OUTER_CONTENT.artifacts.length}</span><span>事件 ${knownEventCount} / ${OUTER_EVENTS.length}</span></div><div class="codex-restoration"><span>残页可用于恢复一项尚未发现的事件记录。当前残页：${profileState.resources.fragments}</span><button ${profileState.resources.fragments<1||knownEventCount>=OUTER_EVENTS.length?"disabled":""} onclick="restoreFormalEventRecord()">消耗 1 残页复原</button></div><h2>角色与检验</h2><div class="codex-grid codex-role-grid">${ROLE_IDS.map(role=>`<section class="${seenRoles.has(role)?"seen":"locked"}"><b>${seenRoles.has(role)?ROLE_NAME[role]:"未登记角色"}</b><span>${seenRoles.has(role)?`${CARDS[role].length} 张卡牌 · 角色检验「${GameChapterBossSystem.forRole(role)?.name}」`:"在正式观测中相遇后登记"}</span></section>`).join("")}</div><h2>卡牌记录</h2><div class="codex-grid codex-card-grid">${cards.map(({role,card,seen})=>`<section class="${seen?"seen":"locked"}"><b>${seen?card.name:"未登记卡牌"}</b><span>${seen?`${ROLE_NAME[role]} · ${card.cost/2} 墨水 · ${card.type}<br>${card.text}`:"与对应角色交战后登记"}</span></section>`).join("")}</div><h2>锚印遗珍</h2><div class="codex-grid codex-artifact-grid">${OUTER_CONTENT.artifacts.map(item=>{const seen=profileState.ownedArtifacts.includes(item.id);return `<section class="${seen?"seen":"locked"}" ${seen?`data-artifact-id="${item.id}" data-artifact-level="1" tabindex="0"`:""}><b>${seen?item.name:"未登记遗珍"}</b><span>${seen?`${item.rarity||"记录"} · ${item.description}`:"通过事件、精英或商店取得后登记"}</span></section>`}).join("")}</div><h2>事件记录</h2><div class="codex-grid codex-event-grid">${OUTER_EVENTS.map(item=>{const seen=discoveredEvents.has(item.id);return `<section class="${seen?"seen":"locked"}"><b>${seen?item.title:"未复原事件"}</b><span>${seen?item.copy:"完成该事件，或消耗残页复原记录"}</span></section>`}).join("")}</div>`;
   }else if(tab==="achievements"){
     body=`<div class="archive-counts"><span>已完成 ${progress.unlocked} / ${progress.total}</span></div><div class="achievement-grid">${progress.rows.map(item=>`<section class="${item.unlocked?"unlocked":"locked"}"><b>${item.unlocked?item.name:"未完成记录"}</b><span>${item.description}</span></section>`).join("")}</div>`;
   }else if(tab==="challenges"){
@@ -462,19 +520,54 @@ function restoreFormalEventRecord(){
 function openArchivedRun(runId){
   const item=GameFormalArchiveSystem.runFor(profileState,runId);if(!item)return;
   const losses=item.battleHistory.filter(row=>!row.won).length;
-  openModal(`<div class="archived-run-detail"><p class="eyebrow">观测复盘 · seed ${item.seed}</p><h1>${ROLE_NAME[item.role]} · ${item.outcome==="victory"?"观测完成":"观测中断"}</h1><div class="summary-grid"><div><span>战斗</span><b>${item.battleCount}</b></div><div><span>事件</span><b>${item.eventCount}</b></div><div><span>最终卡组</span><b>${item.finalDeck.length}</b></div><div><span>遗珍</span><b>${item.artifacts.length}</b></div></div><h2>路线复盘</h2><div class="summary-route">${item.routeHistory.map(row=>`<span class="route-result ${row.won===false?"lost":"won"}">${GameRunRouteSystem.TYPE_META[row.type]?.label||row.type}</span>`).join("")||"无路线记录"}</div><p>${losses?`失败分析：记录在第 ${item.battleHistory.findIndex(row=>!row.won)+1} 场战斗中断；可检查当时构筑、遗珍与公开敌方规则。`:"本次路线没有失败战斗。"}</p><div class="modal-actions"><button onclick="openFormalArchive('runs')">返回</button><button class="primary-command" onclick="replayArchivedSeed('${item.id}')">以此 seed 开始观测</button></div></div>`);
+  const artifacts=(item.artifacts||[]).map(owned=>{
+    const definition=OUTER_CONTENT.artifactFor(owned.id);
+    if(!definition)return "";
+    const level=Math.max(1,Number(owned.level)||1);
+    return `<article class="archived-artifact" data-artifact-id="${definition.id}" data-artifact-level="${level}" tabindex="0">${artifactIconMarkup(definition,"",level)}<span><b>${definition.name}</b><small>${"I".repeat(level)} · ${definition.rarity}</small></span></article>`;
+  }).join("");
+  openModal(`<div class="archived-run-detail"><p class="eyebrow">观测复盘 · seed ${item.seed}</p><h1>${ROLE_NAME[item.role]} · ${item.outcome==="victory"?"观测完成":"观测中断"}</h1><div class="summary-grid"><div><span>战斗</span><b>${item.battleCount}</b></div><div><span>事件</span><b>${item.eventCount}</b></div><div><span>最终卡组</span><b>${item.finalDeck.length}</b></div><div><span>遗珍</span><b>${item.artifacts.length}</b></div></div>${artifacts?`<h2>遗珍构筑</h2><div class="archived-artifact-list">${artifacts}</div>`:""}<h2>路线复盘</h2><div class="summary-route">${item.routeHistory.map(row=>`<span class="route-result ${row.won===false?"lost":"won"}">${GameRunRouteSystem.TYPE_META[row.type]?.label||row.type}</span>`).join("")||"无路线记录"}</div><p>${losses?`失败分析：记录在第 ${item.battleHistory.findIndex(row=>!row.won)+1} 场战斗中断；可检查当时构筑、遗珍与公开敌方规则。`:"本次路线没有失败战斗。"}</p><div class="modal-actions"><button onclick="openFormalArchive('runs')">返回</button><button class="primary-command" onclick="replayArchivedSeed('${item.id}')">以此 seed 开始观测</button></div></div>`);
 }
 
 function replayArchivedSeed(runId){
   const record=GameFormalArchiveSystem.runFor(profileState,runId);if(!record||!ROLE_IDS.includes(record.role))return false;
   resetRuntimeRun();run.role=record.role;run.protocol=record.protocol;run.decks[record.role]=hydrateDeck(record.role,record.initialDeck);
-  outerRunState=GameOuterLoopSystem.createRun({role:record.role,protocol:record.protocol,deck:serializeDeck(record.role),seed:record.seed,mode:"route",observationMode:record.observationMode,observationDepth:record.observationDepth,challengeDepth:record.challengeDepth});
+  outerRunState=GameOuterLoopSystem.createRun({role:record.role,protocol:record.protocol,deck:serializeDeck(record.role),seed:record.seed,mode:"route",observationMode:record.observationMode,observationDepth:record.observationDepth,challengeDepth:record.challengeDepth,skillAugmentId:record.skillAugmentId});
   GameSelfProofSystem.prepareRun(profileState,outerRunState);
   outerRunState.facilityLevels=Object.fromEntries(GameOuterLoopSystem.FACILITY_IDS.map(id=>[id,profileState.facilities[id]||0]));
   closeModal();persistOuterLoop();renderRouteMap();return true;
 }
 
-function openHallRoom(roomId) {
+function roomVisitor(roomId) {
+  return ROLE_IDS.includes(run.role) ? run.role : roomId;
+}
+
+function renderRoomCG(roomId, scheduled = false, result = null) {
+  const room = OUTER_CONTENT.roomFor(roomId);
+  if (!room) return;
+  const stage = GameOuterProgressionSystem.roomStage(profileState, roomId);
+  const view = NARRATIVE_KNOWLEDGE.roomPresentation(profileState, room, ROLE_NAME[room.id]);
+  const visitor=roomVisitor(roomId);
+  openModal(GameRoomCGView.markup({room,roomView:view,stage,visitor,
+    visitorName:ROLE_NAME[visitor]||visitor,profile:profileState,scheduled,result,roleNames:ROLE_NAME}));
+}
+
+function openHallRoom(roomId, scheduled = false) {
+  renderRoomCG(roomId, scheduled);
+}
+
+function inspectRoomObject(roomId, hotspotId, scheduled = false) {
+  const stage=GameOuterProgressionSystem.roomStage(profileState,roomId);
+  const visitor=roomVisitor(roomId);
+  const result=GameRoomInteractionSystem.inspect(profileState,{roomId,hotspotId,visitor,stage,
+    runNumber:profileState.stats.runs});
+  if(!result)return false;
+  persistOuterLoop();
+  renderRoomCG(roomId,scheduled,result);
+  return true;
+}
+
+function openRoomRecords(roomId, scheduled = false) {
   const room = OUTER_CONTENT.roomFor(roomId);
   if (!room) return;
   const stage = GameOuterProgressionSystem.roomStage(profileState, roomId);
@@ -482,7 +575,7 @@ function openHallRoom(roomId) {
   const memoryEntries = OUTER_CONTENT.memories.filter(item => item.role === roomId && profileState.unlockedMemories.includes(item.id));
   const dialogues = OUTER_CONTENT.towerDialogues.filter(item => item.room === roomId && profileState.readDialogues.includes(item.id));
   const available = OUTER_CONTENT.towerDialogues.filter(item => item.room === roomId && !profileState.readDialogues.includes(item.id) && (item.condition?.minRuns || 0) <= profileState.stats.runs);
-  openModal(`<div class="room-archive room-stage-${stage}"><img src="${room.asset}" alt="${view.name}"><div><p class="organization-tag">${view.organization}</p><p class="eyebrow">${view.identityKnown ? `环境阶段 ${stage} / 4 · ${room.stages[stage - 1]}` : view.stageName}</p><h1>${view.name}</h1><p>${view.function}</p><div class="archive-tabs">${available.length ? `<h2>可阅读记录</h2>${available.map(item => `<button onclick="readOptionalDialogue('${item.id}','${roomId}')">${item.title}</button>`).join("")}` : ""}<h2>记忆回想</h2>${memoryEntries.length ? memoryEntries.map(item => `<button onclick="openArchiveEntry('${item.id}')">${item.index}. ${item.title}</button>`).join("") : "<p class=\"small\">完成更多观测后解锁。</p>"}<h2>已读对话</h2>${dialogues.length ? dialogues.map(item => `<button onclick="openArchiveEntry('${item.id}')">${item.title}</button>`).join("") : "<p class=\"small\">暂无可回看的房间对话。</p>"}</div><button onclick="closeModal()">关闭</button></div></div>`);
+  openModal(`<div class="room-archive room-stage-${stage}"><img src="${room.asset}" alt="${view.name}"><div><p class="organization-tag">${view.organization}</p><p class="eyebrow">${view.identityKnown ? `环境阶段 ${stage} / 4 · ${room.stages[stage - 1]}` : view.stageName}</p><h1>${view.name}</h1><p>${view.function}</p><div class="archive-tabs">${available.length ? `<h2>可阅读记录</h2>${available.map(item => `<button onclick="readOptionalDialogue('${item.id}','${roomId}')">${item.title}</button>`).join("")}` : ""}<h2>记忆回想</h2>${memoryEntries.length ? memoryEntries.map(item => `<button onclick="openArchiveEntry('${item.id}')">${item.index}. ${item.title}</button>`).join("") : "<p class=\"small\">完成更多观测后解锁。</p>"}<h2>已读对话</h2>${dialogues.length ? dialogues.map(item => `<button onclick="openArchiveEntry('${item.id}')">${item.title}</button>`).join("") : "<p class=\"small\">暂无可回看的房间对话。</p>"}</div><div class="modal-actions"><button onclick="openHallRoom('${roomId}',${scheduled})">返回房间</button>${scheduled?`<button class="primary-command" onclick="openScheduledDialogue()">进行回塔对话</button>`:""}</div></div></div>`);
 }
 
 function readOptionalDialogue(entryId, roomId) {
@@ -560,14 +653,15 @@ function startRogueRun() {
     mode: "route",
     observationMode:profileState.observationSettings.mode,
     observationDepth:profileState.observationSettings.depth,
-    challengeDepth:profileState.observationSettings.challengeDepth
+    challengeDepth:profileState.observationSettings.challengeDepth,
+    skillAugmentId:GameRoleSkillAugmentationSystem.selected(profileState,run.role)
   });
   GameSelfProofSystem.prepareRun(profileState,outerRunState);
   outerRunState.facilityLevels = Object.fromEntries(GameOuterLoopSystem.FACILITY_IDS.map(id => [id, profileState.facilities[id] || 0]));
   run.rewards = 0;
   run.battles = 0;
   persistOuterLoop();
-  renderRouteMap();
+  continueOuterJourney();
 }
 
 function restoreRuntimeFromOuterRun() {
@@ -589,12 +683,15 @@ function continueOuterJourney() {
   }
   switch (outerRunState.phase) {
     case "route": renderRouteMap(); break;
+    case "anchor": renderAnchorReward(); break;
     case "opponent":
     case "battle": enterOuterEncounter(); break;
     case "reward": enterOuterEncounter(); showRewards(); break;
     case "event": renderOuterEvent(); break;
     case "shop": renderOuterShop(); break;
     case "rest": renderOuterRest(); break;
+    case "cache": renderOuterCache(); break;
+    case "commission": renderOuterCommission(); break;
     case "ending": renderSelfProofEndingChoice(); break;
     case "summary": renderRunSummary(); break;
     case "facility": enterFacilityFlow(); break;
@@ -604,7 +701,7 @@ function continueOuterJourney() {
   }
 }
 
-const ROUTE_NODE_MARKS = Object.freeze({battle: "战", elite: "精", event: "事", shop: "商", rest: "整", boss: "首"});
+const ROUTE_NODE_MARKS = Object.freeze({battle: "战", emergency:"急", elite: "精", event: "事", shop: "商", rest: "整", cache:"藏", commission:"托", boss: "首"});
 const ROUTE_ACT_STORIES = Object.freeze({
   1: {title: "落笔", copy: "琳正在把第一条可重复路线固定进新塔。这里没有旧塔可以修复，每一步都必须第一次成立。"},
   2: {title: "定界", copy: "菲涅提交一份边界测量。报告的署名仍不可读，但每一项数据权限都被清楚划开。"},
@@ -623,41 +720,65 @@ function renderRouteMap() {
   showScreen("routeScreen");
   const route = outerRunState.route;
   const column = GameRunRouteSystem.currentColumn(route);
-  const act = column?.act || 3;
-  const actInfo = route.acts.find(item => item.id === act) || route.acts.at(-1);
-  const story = ROUTE_ACT_STORIES[act];
-  document.getElementById("routeActLabel").textContent = `${actInfo.title} · 节点 ${route.currentColumnIndex + 1} / ${route.columns.length}`;
+  const act = column?.floor || column?.act || 3;
+  const actInfo = GameRunRouteSystem.currentFloor(route) || route.acts.find(item => item.id === act) || route.acts.at(-1);
+  const story = ROUTE_ACT_STORIES[act] || ROUTE_ACT_STORIES[3];
+  const floorStep = GameRunRouteSystem.isV2(route) ? `${column.floorColumnIndex + 1} / ${actInfo.columnCount}` : `${route.currentColumnIndex + 1} / ${route.columns.length}`;
+  document.getElementById("routeActLabel").textContent = `${actInfo.title} · 路径 ${floorStep}`;
   document.getElementById("routeActTitle").textContent = "选择下一处观测节点";
   document.getElementById("routeCurrency").textContent = outerRunState.currency;
   document.getElementById("routeProgressText").textContent = `已完成 ${route.completedNodeIds.length} 个节点 · ${outerRunState.battleHistory.length} 场战斗`;
   document.getElementById("routeStoryBanner").innerHTML = `<b>${story.title}</b><span>${story.copy}</span>`;
+  const activeCommissions=(route.commissions||[]).filter(item=>item.status==="active");
+  if(activeCommissions.length)document.getElementById("routeStoryBanner").innerHTML+=activeCommissions.map(item=>`<span class="route-commission-status"><b>委托：${item.title}</b> · ${item.description}${item.remainingNodes!=null?` · 剩余 ${Math.max(0,item.remainingNodes)} 节点`:""}</span>`).join("");
   document.getElementById("routeActProgress").innerHTML = route.acts.map(item => {
     const status = item.id < act ? "completed" : item.id === act ? "current" : "";
     return `<div class="route-act-step ${status}"><b>${item.title}</b><span>${item.summary}</span></div>`;
   }).join("");
-  document.getElementById("routeMap").innerHTML = route.columns.map((item, columnIndex) => {
-    const completed = columnIndex < route.currentColumnIndex;
-    const current = columnIndex === route.currentColumnIndex;
-    const columnClass = completed ? "completed" : current ? "current" : "locked";
-    return `<section class="route-column ${columnClass}" data-column="${columnIndex}">
-      <span class="route-column-act">${item.act === 1 ? "落笔" : item.act === 2 ? "定界" : "试验"}</span>
-      ${item.nodes.map(node => {
-        const stateClass = routeNodeClass(node, columnIndex);
-        const interactive = stateClass === "available";
-        const revealDistance = Math.max(profileState.facilities.astralObservatory || 0, GameOuterProgressionSystem.combinedEffects(outerRunState).routeReveal || 0);
-        const revealed = completed || current || outerRunState.routeIntelPurchased || route.relicRevealedNodeIds?.includes(node.id) || columnIndex <= route.currentColumnIndex + revealDistance;
-        const enhancement=node.type==="elite"?GameEnemyEnhancementSystem.context({...outerRunState,route:{...outerRunState.route,selectedNodeId:node.id}},true):null;
-        return `<button type="button" class="route-node ${stateClass}" data-type="${node.type}" data-mark="${ROUTE_NODE_MARKS[node.type]}"
-          ${interactive ? `onclick="selectOuterRouteNode('${node.id}')"` : "disabled"}>
-          <b>${revealed ? node.title : "未解析节点"}</b><span>${revealed ? enhancement?`${node.label} · ${enhancement.name}`:`${node.label} · ${node.risk}` : "需要星图观测或路线情报"}</span><small>${revealed ? enhancement?enhancement.effectText:node.reward : "奖励未知"}</small>
-        </button>`;
-      }).join("")}
-    </section>`;
-  }).join("");
-  requestAnimationFrame(() => document.querySelector(`.route-column[data-column="${route.currentColumnIndex}"]`)?.scrollIntoView({block: "nearest", inline: "center"}));
+  const revealDistance=Math.max(profileState.facilities.astralObservatory||0,
+    GameOuterProgressionSystem.combinedEffects(outerRunState).routeReveal||0,
+    GameRelicV033Runtime.routeReveal(outerRunState));
+  const floorIntel=(outerRunState.routeIntelFloors||[]).includes(Number(act));
+  GameRouteMapView.render(document.getElementById("routeMap"),route,{
+    marks:ROUTE_NODE_MARKS,revealDistance,fullIntel:floorIntel,
+    enhancementFor:node=>{
+      const previewRun={...outerRunState,route:{...outerRunState.route,selectedNodeId:node.id}};
+      if(node.type==="boss")return GameBossChallengeEnhancementSystem.context(previewRun,true,node);
+      return ["elite","emergency"].includes(node.type)?GameEnemyEnhancementSystem.context(previewRun,node.type==="elite",node.type==="emergency"):null;
+    }
+  });
+  requestAnimationFrame(() => {
+    const map=document.getElementById("routeMap");
+    GameRouteMapView.resetVerticalViewport(map);
+    GameRouteMapView.centerCurrentColumn(map,route.currentColumnIndex);
+  });
+}
+
+function openRunAbandonConfirmation(source="route"){
+  if(!outerRunState||!["route","battle"].includes(source))return false;
+  const inBattle=source==="battle";
+  if(outerRunState.phase!==(inBattle?"battle":"route"))return false;
+  openModal(`<div class="run-abandon-confirm"><p class="eyebrow">提前收束观测</p><h1>按当前记录结束本次观测？</h1><p>已完成的节点、卡组、锚印遗珍、塔币与占领记录都会进入本局结算。未完成的路线不提供完成奖励，结算后将按正常流程返回法师塔。</p><div class="modal-actions"><button onclick="${inBattle?"pauseMenu(true)":"closeModal()"}">继续${inBattle?"战斗":"观测"}</button><button class="danger-command" onclick="confirmAbandonCurrentObservation('${source}')">确认结束并结算</button></div></div>`);
+  return true;
+}
+
+function confirmAbandonCurrentObservation(source="route"){
+  if(!outerRunState)return false;
+  const territory=source==="battle"&&typeof counts==="function"?counts():{};
+  outerRunState.deck=serializeDeck();
+  const abandoned=GameOuterLoopSystem.abandonRun(outerRunState,{
+    playerArea:territory.p,enemyArea:territory.e,neutralArea:territory.n,actions:source==="battle"?B?.global:0
+  });
+  if(!abandoned)return false;
+  if(source==="battle"&&B){B.ended=true;B.busy=true;clearBattleResult();}
+  run.rewards=outerRunState.battleHistory.filter(item=>item.won).length;
+  run.battles=outerRunState.battleHistory.length;
+  persistOuterLoop();closeModal();renderRunSummary();
+  return true;
 }
 
 function selectOuterRouteNode(nodeId) {
+  if(outerRunState?.pendingRelicCalibration){openRelicCalibration();return;}
   if (!outerRunState || !GameOuterLoopSystem.selectRouteNode(outerRunState, nodeId)) return;
   persistOuterLoop();
   switch (outerRunState.phase) {
@@ -665,31 +786,123 @@ function selectOuterRouteNode(nodeId) {
     case "event": renderOuterEvent(); break;
     case "shop": renderOuterShop(); break;
     case "rest": renderOuterRest(); break;
+    case "cache": renderOuterCache(); break;
+    case "commission": renderOuterCommission(); break;
   }
+}
+
+function openRelicCalibration(){
+  const offer=outerRunState?.pendingRelicCalibration;if(!offer)return false;
+  const labels={ink:["墨槽预热","下一战开局墨水与上限各+1"],attack:["星位校准","下一战初始书灵攻击力+0.1"],discount:["裁页预演","下一战第一张牌费用-0.5墨水"]};
+  const count=offer.level>=3?2:1;
+  openModal(`<div class="relic-calibration"><p class="eyebrow">三联星盘 · 第 ${offer.floor} 层校准</p><h1>选择 ${count} 项下一战校准</h1><p>可以暂时取消；进入战斗节点前必须锁定。</p><div class="relic-calibration-options">${offer.options.map(id=>`<label><input type="checkbox" value="${id}" onchange="limitRelicCalibration(this,${count})"><span><b>${labels[id][0]}</b><small>${labels[id][1]}</small></span></label>`).join("")}</div><div class="modal-actions"><button onclick="closeModal()">稍后决定</button><button class="primary-command" onclick="confirmRelicCalibration(${count})">锁定校准</button></div></div>`);return true;
+}
+
+function limitRelicCalibration(input,count){
+  const checked=[...document.querySelectorAll('.relic-calibration-options input:checked')];
+  if(checked.length>count)input.checked=false;
+}
+
+function confirmRelicCalibration(count){
+  const choices=[...document.querySelectorAll('.relic-calibration-options input:checked')].map(input=>input.value);
+  if(choices.length!==count||!GameRelicV033Runtime.chooseCalibration(outerRunState,choices))return false;
+  persistOuterLoop();closeModal();renderRouteMap();return true;
+}
+
+function renderAnchorReward(){
+  const reward=outerRunState?.anchorReward;
+  if(!outerRunState||outerRunState.phase!=="anchor"||!reward)return;
+  showScreen("anchorScreen");
+  const labels={start:"观测起始锚定",floor:"层间锚室",midBoss:"定界锚室"};
+  document.getElementById("anchorRewardLabel").textContent=labels[reward.kind]||"层间锚室";
+  document.getElementById("anchorRewardTitle").textContent=reward.kind==="start"?"选择本次观测的第一件遗珍":"选择一件遗珍固定进当前构筑";
+  document.getElementById("anchorRewardPreview").textContent=reward.enemyScalePreview;
+  document.getElementById("anchorCurrency").textContent=outerRunState.currency;
+  document.getElementById("anchorRewardChoices").innerHTML=reward.candidates.map(id=>{
+    const def=OUTER_CONTENT.artifactFor(id);
+    return `<button class="artifact-offer anchor-artifact-offer" data-artifact-id="${id}" data-artifact-level="${artifactRewardResultLevel(def)}" onclick="claimAnchorReward('${id}')">${artifactIconMarkup(def,"",artifactRewardResultLevel(def))}<span><b>${def.name}</b><small>${def.rarity} · ${artifactRewardLevelLabel(def)} · ${def.description}</small></span></button>`;
+  }).join("")+`<button class="artifact-offer anchor-decline-offer" onclick="declineAnchorReward()"><span><b>离开</b><small>不固定遗珍，继续本次观测</small></span></button>`;
+}
+
+function claimAnchorReward(artifactId){
+  if(!GameInterfloorRewardSystem.claim(outerRunState,artifactId))return false;
+  persistOuterLoop();renderRouteMap();return true;
+}
+
+function declineAnchorReward(){
+  if(!GameInterfloorRewardSystem.decline(outerRunState))return false;
+  persistOuterLoop();renderRouteMap();return true;
+}
+
+function artifactRewardResultLevel(definition){
+  const owned=outerRunState?.artifacts?.find(item=>item.id===definition?.id);
+  return Math.min(definition?.maxLevel||1,(Number(owned?.level)||0)+1);
+}
+
+function artifactRewardLevelLabel(definition){
+  const owned=outerRunState?.artifacts?.find(item=>item.id===definition?.id);
+  if(!owned)return "获得 I 级";
+  const roman=level=>["I","II","III"][Math.max(1,Math.min(3,level))-1];
+  return `重复获得 · ${roman(owned.level)} → ${roman(artifactRewardResultLevel(definition))}`;
+}
+
+function renderOuterCache(){
+  if(!outerRunState||outerRunState.phase!=="cache")return;
+  const node=GameOuterLoopSystem.currentRouteNode(outerRunState);
+  showScreen("cacheScreen");
+  document.getElementById("cacheTitle").textContent=node?.title||"未登记锚藏";
+  document.getElementById("cacheCurrency").textContent=outerRunState.currency;
+  document.getElementById("cacheChoices").innerHTML=GameRunNodeSystem.cacheChoices(outerRunState,node).map(choice=>`<button class="choice-row" onclick="resolveOuterCache('${choice.id}')"><b>${choice.title}</b><span>${choice.description}</span></button>`).join("");
+}
+
+function resolveOuterCache(choiceId){
+  if(!GameOuterLoopSystem.completeCache(outerRunState,choiceId))return false;
+  persistOuterLoop();
+  outerRunState.phase==="anchor"?renderAnchorReward():renderRouteMap();
+  return true;
+}
+
+function renderOuterCommission(){
+  if(!outerRunState||outerRunState.phase!=="commission")return;
+  const node=GameOuterLoopSystem.currentRouteNode(outerRunState),definition=GameRunNodeSystem.commissionFor(outerRunState,node);
+  showScreen("commissionScreen");
+  document.getElementById("commissionTitle").textContent=definition?.title||node?.title||"边界委托台";
+  document.getElementById("commissionCopy").textContent=definition?.description||"记录将在后续节点自动核对。";
+  document.getElementById("commissionCurrency").textContent=outerRunState.currency;
+  document.getElementById("commissionReward").textContent=definition?.reward?.currency?`完成奖励：${definition.reward.currency} 塔币`:"完成奖励：免费校准一件可升级遗珍";
+}
+
+function acceptOuterCommission(){
+  if(!GameOuterLoopSystem.completeCommission(outerRunState))return false;
+  persistOuterLoop();renderRouteMap();return true;
 }
 
 function enterOuterEncounter() {
   enterRoom();
   const node = document.querySelector("#room .room-node");
   const boss = outerRunState && GameOuterLoopSystem.isBossBattle(outerRunState);
+  const midBoss = outerRunState && GameOuterLoopSystem.isMidBossBattle(outerRunState);
+  const finalBoss = outerRunState && GameOuterLoopSystem.isFinalBossBattle(outerRunState);
   const elite = outerRunState && GameOuterLoopSystem.isEliteBattle(outerRunState);
-  const enhancement=GameEnemyEnhancementSystem.context(outerRunState,elite);
+  const emergency=outerRunState&&GameOuterLoopSystem.isEmergencyBattle(outerRunState);
+  const enhancement=GameEnemyEnhancementSystem.context(outerRunState,elite,emergency);
   const routeNode = GameOuterLoopSystem.currentRouteNode(outerRunState);
-  const elitBoss=GameElitBossSystem.context(outerRunState,boss);
-  const traceBoss = elitBoss?null:GameTraceBossSystem.context(outerRunState, boss);
-  const chapterBoss=GameChapterBossSystem.context(outerRunState,boss);
+  const elitBoss=GameElitBossSystem.context(outerRunState,finalBoss);
+  const traceBoss = elitBoss?null:GameTraceBossSystem.context(outerRunState, finalBoss);
+  const chapterBoss=GameChapterBossSystem.context(outerRunState,finalBoss);
+  const bossEnhancement=GameBossChallengeEnhancementSystem.context(outerRunState,boss,routeNode);
   if (node) {
     node.classList.toggle("trace-boss-node", Boolean(traceBoss||elitBoss));
     node.innerHTML = elitBoss
-      ? `<img src="${elitBoss.asset}" alt=""><span><b>${elitBoss.name}</b><small>自证期最终战 · 内部稳定性检验</small></span>`
+      ? `<img src="${elitBoss.asset}" alt=""><span><b>${elitBoss.name}</b><small>自证期最终战 · 内部稳定性检验${bossEnhancement?`<br>专属强化：${bossEnhancement.name} · ${bossEnhancement.effectText}`:""}</small></span>`
       : traceBoss
-      ? `<img src="${traceBoss.asset}" alt=""><span><b>${traceBoss.name}</b><small>深层追溯最终战 · 自动预案</small></span>`
+      ? `<img src="${traceBoss.asset}" alt=""><span><b>${traceBoss.name}</b><small>深层追溯最终战 · 自动预案${bossEnhancement?`<br>专属强化：${bossEnhancement.name} · ${bossEnhancement.effectText}`:""}</small></span>`
       : chapterBoss
-      ? `<b>${chapterBoss.title}</b><span>角色章节 Boss<small>${chapterBoss.name} · ${chapterBoss.effectText}</small></span>`
-      : `<b>${routeNode?.title || (boss ? "塔心终局" : `卷轴战场 ${outerRunState.battleIndex + 1}`)}</b><span>${boss ? "Boss 战" : elite ? `精英战斗 · ${enhancement.name}<small>${enhancement.effectText}</small>` : "普通战斗"}</span>`;
+      ? `<b>${chapterBoss.title}</b><span>角色章节 Boss<small>${chapterBoss.name} · ${chapterBoss.effectText}${bossEnhancement?`<br>专属强化：${bossEnhancement.name} · ${bossEnhancement.effectText}`:""}</small></span>`
+      : `<b>${routeNode?.title || (boss ? "塔心终局" : `卷轴战场 ${outerRunState.battleIndex + 1}`)}</b><span>${midBoss ? `第二层 Boss · 第3级战斗强度${bossEnhancement?`<small>专属强化：${bossEnhancement.name} · ${bossEnhancement.effectText}</small>`:""}` : boss ? `最终 Boss · 第4级战斗强度${bossEnhancement?`<small>专属强化：${bossEnhancement.name} · ${bossEnhancement.effectText}</small>`:""}` : elite ? `精英战斗 · ${enhancement.name}<small>${enhancement.effectText}</small>` : emergency?`紧急检验 · ${enhancement.name}<small>${enhancement.description}</small>`:"普通战斗"}</span>`;
   }
   const heading = document.querySelector("#room > h1");
-  if (heading) heading.textContent = elitBoss?"自证期 · 终雨检验":traceBoss ? "深层追溯 · 第二周目预案" : `本次观测 · ${boss ? "最终战" : elite ? "精英检验" : `第 ${outerRunState.battleIndex + 1} 场战斗`}`;
+  if (heading) heading.textContent = elitBoss?"自证期 · 终雨检验":traceBoss ? "深层追溯 · 第二周目预案" : `本次观测 · ${midBoss ? "中层检验" : boss ? "最终战" : elite ? "精英检验" : emergency?"紧急检验":`第 ${outerRunState.battleIndex + 1} 场战斗`}`;
   const start = document.getElementById("roomBattleButton");
   if (start) start.textContent = outerRunState.phase === "battle" ? "重新进入当前战斗" : boss ? "确认并挑战 Boss" : "确认对手并进入战斗";
 }
@@ -701,8 +914,9 @@ function outerAvailableOpponents() {
 
 function currentEnemyEnhancementSummary(){
   if(!outerRunState)return "";
-  const enhancement=GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState));
-  return enhancement?`　强化协议：${enhancement.name}（${enhancement.effectText}）`:"";
+  const enhancement=GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState),GameOuterLoopSystem.isEmergencyBattle(outerRunState));
+  const bossEnhancement=GameBossChallengeEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isBossBattle(outerRunState));
+  return [enhancement&&`强化协议：${enhancement.name}（${enhancement.effectText}）`,bossEnhancement&&`Boss 专属强化：${bossEnhancement.name}（${bossEnhancement.effectText}）`].filter(Boolean).map(text=>`　${text}`).join("");
 }
 
 function prepareOuterBattle(opponentId) {
@@ -711,19 +925,33 @@ function prepareOuterBattle(opponentId) {
   run.opponentRole = outerRunState.currentOpponentId;
   persistOuterLoop();
   const boss = GameOuterLoopSystem.isBossBattle(outerRunState);
-  const elitBoss=GameElitBossSystem.context(outerRunState,boss);
-  const chapterBoss=GameChapterBossSystem.context(outerRunState,boss);
-  const enemyEnhancement=GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState));
+  const finalBoss=GameOuterLoopSystem.isFinalBossBattle(outerRunState);
+  const elitBoss=GameElitBossSystem.context(outerRunState,finalBoss);
+  const chapterBoss=GameChapterBossSystem.context(outerRunState,finalBoss);
+  const emergency=GameOuterLoopSystem.isEmergencyBattle(outerRunState);
+  const routeNode=GameOuterLoopSystem.currentRouteNode(outerRunState);
+  const combatTier=finalBoss?4:GameOuterLoopSystem.isMidBossBattle(outerRunState)?3:routeNode?.floor||1;
+  const enemyEnhancement=GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState),emergency);
+  const bossEnhancement=GameBossChallengeEnhancementSystem.context(outerRunState,boss,routeNode);
+  const outerEffects=GameRelicV033Runtime.prepareBattle(outerRunState,GameRelicV032Runtime.prepareBattle(
+    outerRunState,GameOuterProgressionSystem.combinedEffects(outerRunState)
+  ));
+  persistOuterLoop();
   return {
     seed: GameOuterLoopSystem.battleSeed(outerRunState),
     boss,
     elite: GameOuterLoopSystem.isEliteBattle(outerRunState),
+    emergency,
+    combatTier,
     protocol: outerRunState.protocol,
-    outerEffects: GameOuterProgressionSystem.combinedEffects(outerRunState),
+    skillAugmentId:outerRunState.skillAugmentId,
+    skillArtifact:GameRoleSkillAugmentationSystem.artifactState(outerRunState),
+    outerEffects,
     challengeDepth:outerRunState.challengeDepth,
     enemyEnhancement,
+    bossEnhancement,
     chapterBoss,
-    traceBoss:elitBoss?null:GameTraceBossSystem.context(outerRunState,boss),
+    traceBoss:elitBoss?null:GameTraceBossSystem.context(outerRunState,finalBoss),
     elitBoss
   };
 }
@@ -731,19 +959,29 @@ function prepareOuterBattle(opponentId) {
 function currentOuterBattleContext() {
   if (!outerRunState || outerRunState.phase !== "battle") return null;
   const boss = GameOuterLoopSystem.isBossBattle(outerRunState);
-  const elitBoss=GameElitBossSystem.context(outerRunState,boss);
-  const chapterBoss=GameChapterBossSystem.context(outerRunState,boss);
-  const enemyEnhancement=GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState));
+  const finalBoss=GameOuterLoopSystem.isFinalBossBattle(outerRunState);
+  const elitBoss=GameElitBossSystem.context(outerRunState,finalBoss);
+  const chapterBoss=GameChapterBossSystem.context(outerRunState,finalBoss);
+  const emergency=GameOuterLoopSystem.isEmergencyBattle(outerRunState);
+  const routeNode=GameOuterLoopSystem.currentRouteNode(outerRunState);
+  const combatTier=finalBoss?4:GameOuterLoopSystem.isMidBossBattle(outerRunState)?3:routeNode?.floor||1;
+  const enemyEnhancement=GameEnemyEnhancementSystem.context(outerRunState,GameOuterLoopSystem.isEliteBattle(outerRunState),emergency);
+  const bossEnhancement=GameBossChallengeEnhancementSystem.context(outerRunState,boss,routeNode);
   return {
     seed: GameOuterLoopSystem.battleSeed(outerRunState),
     boss,
     elite: GameOuterLoopSystem.isEliteBattle(outerRunState),
+    emergency,
+    combatTier,
     protocol: outerRunState.protocol,
-    outerEffects: GameOuterProgressionSystem.combinedEffects(outerRunState),
+    skillAugmentId:outerRunState.skillAugmentId,
+    skillArtifact:GameRoleSkillAugmentationSystem.artifactState(outerRunState),
+    outerEffects: GameRelicV033Runtime.prepareBattle(outerRunState,GameOuterProgressionSystem.combinedEffects(outerRunState)),
     challengeDepth:outerRunState.challengeDepth,
     enemyEnhancement,
+    bossEnhancement,
     chapterBoss,
-    traceBoss:elitBoss?null:GameTraceBossSystem.context(outerRunState,boss),
+    traceBoss:elitBoss?null:GameTraceBossSystem.context(outerRunState,finalBoss),
     elitBoss
   };
 }
@@ -756,7 +994,10 @@ function resolveOuterBattleResult(winner) {
     actions:B?.global,durationMs:Date.now()-(B?.startedAt||Date.now()),boss:B?.isBoss,elite:B?.isElite,
     temporaryItemsTriggered:B?.mapItemState?.consumedCount||0
   });
-  if (!GameOuterLoopSystem.completeBattle(outerRunState, won)) return false;
+  const territory=typeof counts==="function"?counts():{};
+  if (!GameOuterLoopSystem.completeBattle(outerRunState, won,{
+    playerArea:territory.p,enemyArea:territory.e,neutralArea:territory.n,actions:B?.global
+  })) return false;
   run.rewards = outerRunState.battleHistory.filter(item => item.won).length;
   run.battles = outerRunState.battleHistory.length;
   if (outerRunState.phase === "reward") outerRunState.rewardCards = buildOuterRewardNames();
@@ -804,18 +1045,31 @@ function outerRewardDefinitions() {
   return outerRunState.rewardCards.map(name => CARD_MAP.get(name)).filter(Boolean);
 }
 
-function artifactIconMarkup(definition,extraClass=""){
+function artifactIconMarkup(definition,extraClass="",levelOverride=null){
   if(!definition)return "";
-  if(definition.art?.asset)return `<div class="artifact-icon ${extraClass}" style="background-image:url('${definition.art.asset}');background-size:cover;background-position:center"></div>`;
-  return `<div class="artifact-icon ${extraClass}" style="--artifact-x:${definition.art.index%4};--artifact-y:${Math.floor(definition.art.index/4)}"></div>`;
+  const level=Math.max(1,Number(levelOverride??outerRunState?.artifacts?.find(item=>item.id===definition.id)?.level)||1);
+  const inspect=`data-artifact-id="${definition.id}" data-artifact-level="${level}" tabindex="0"`;
+  if(!definition.art)return `<div class="artifact-icon ${extraClass}" ${inspect} aria-hidden="true"></div>`;
+  if(definition.art?.asset)return `<div class="artifact-icon ${extraClass}" ${inspect} style="background-image:url('${definition.art.asset}');background-size:cover;background-position:center"></div>`;
+  return `<div class="artifact-icon ${extraClass}" ${inspect} style="--artifact-x:${definition.art.index%4};--artifact-y:${Math.floor(definition.art.index/4)}"></div>`;
 }
 
 function outerEliteArtifactRewardDefinition(){
   if(!outerRunState||outerRunState.phase!=="reward")return null;
-  const reward=outerRunState.latestEliteArtifactReward;
+  const reward=GameOuterProgressionSystem.eliteArtifactReward(outerRunState);
   const battle=outerRunState.battleHistory.at(-1);
-  if(!battle?.elite||!reward||reward.key!==`${outerRunState.id}:elite:${battle.index}`)return null;
+  if(!battle?.elite||!reward||reward.status!=="pending"||reward.key!==`${outerRunState.id}:elite:${battle.index}`)return null;
   return {reward,definition:reward.artifactId?OUTER_CONTENT.artifactFor(reward.artifactId):null};
+}
+
+function claimEliteArtifactReward(){
+  if(!GameOuterProgressionSystem.claimEliteArtifact(outerRunState))return false;
+  persistOuterLoop();showRewards();return true;
+}
+
+function declineEliteArtifactReward(){
+  if(!GameOuterProgressionSystem.declineEliteArtifact(outerRunState))return false;
+  persistOuterLoop();showRewards();return true;
 }
 
 function completeOuterReward(cardName = null) {
@@ -830,6 +1084,7 @@ function completeOuterReward(cardName = null) {
   persistOuterLoop();
   closeModal();
   if (outerRunState.phase === "route") renderRouteMap();
+  else if(outerRunState.phase==="anchor")renderAnchorReward();
   else renderOuterEvent();
   return true;
 }
@@ -859,18 +1114,55 @@ function renderOuterEvent() {
     : `事件 ${outerRunState.eventsCompleted + 1} / 3`;
   document.getElementById("eventTitle").textContent = event.title;
   document.getElementById("eventCopy").textContent = event.copy;
-  document.getElementById("eventChoices").innerHTML = event.choices.map((choice, index) => `
-    <button type="button" class="choice-row" ${GameOuterProgressionSystem.canApplyEventChoice(outerRunState, event, choice, run.decks[run.role].length) ? "" : "disabled"} onclick="resolveOuterEvent(${index})">
+  document.getElementById("eventChoices").innerHTML = event.choices.map((choice, index) => {
+    const artifactOffer=eventArtifactPurchaseChoice(choice)?GameEventArtifactOfferSystem.ensure(outerRunState,event,index,choice):null;
+    const canApply=artifactOffer?artifactOffer.items.some(item=>GameEventArtifactOfferSystem.canSelect(outerRunState,artifactOffer,item.artifactId)):
+      GameOuterProgressionSystem.canApplyEventChoice(outerRunState,event,choice,run.decks[run.role].length);
+    const fixedArtifact=choice.effect?.artifactId?OUTER_CONTENT.artifactFor(choice.effect.artifactId):null;
+    const inspect=fixedArtifact?`data-artifact-id="${fixedArtifact.id}" data-artifact-level="1" tabindex="0"`:"";
+    return `
+    <button type="button" class="choice-row ${canApply?"":"unavailable"}" ${inspect} aria-disabled="${!canApply}" onclick="${canApply?`resolveOuterEvent(${index})`:"return false"}">
       <b>${choice.label}</b><span>${choice.detail}</span>
-    </button>`).join("");
+    </button>`}).join("")+`<button type="button" class="choice-row event-leave-choice" onclick="leaveOuterEvent()"><b>离开</b><span>不支付代价，也不取得任何收益</span></button>`;
   document.getElementById("eventCurrency").textContent = outerRunState.currency;
+  persistOuterLoop();
 }
 
-function resolveOuterEvent(choiceIndex, removeIndex = null) {
+function eventArtifactPurchaseChoice(choice){
+  return Boolean((choice?.cost?.currency||0)>0&&(choice?.effect?.artifact||choice?.effect?.artifactId));
+}
+
+function openEventArtifactOffer(event,choiceIndex,choice){
+  const offer=GameEventArtifactOfferSystem.ensure(outerRunState,event,choiceIndex,choice);
+  if(!offer?.items?.length)return false;
+  openModal(`<div class="event-artifact-offer"><p class="eyebrow">事件遗珍候选 · 价格按强度结算</p><h1>选择一件锚印遗珍</h1><div class="artifact-shop-grid">${offer.items.map(item=>{
+    const definition=OUTER_CONTENT.artifactFor(item.artifactId),affordable=GameEventArtifactOfferSystem.canSelect(outerRunState,offer,item.artifactId);
+    return `<button class="artifact-offer anchor-artifact-offer ${affordable?"":"unavailable"}" data-artifact-id="${definition.id}" data-artifact-level="${artifactRewardResultLevel(definition)}" aria-disabled="${!affordable}" onclick="resolveOuterEvent(${choiceIndex},null,'${definition.id}')">${artifactIconMarkup(definition,"",artifactRewardResultLevel(definition))}<span><b>${definition.name}</b><small>${definition.rarity} · ${artifactRewardLevelLabel(definition)} · 强度 ${definition.powerBudget.toFixed(2)} · ${item.price} 塔币</small></span></button>`;
+  }).join("")}</div><div class="modal-actions"><button onclick="closeModal()">返回事件</button><button onclick="leaveOuterEvent()">不要遗珍并离开</button></div></div>`);
+  return true;
+}
+
+function leaveOuterEvent(){
+  if(!outerRunState||outerRunState.phase!=="event")return false;
+  const event=currentEvent();
+  if(!GameOuterLoopSystem.completeEvent(outerRunState,{eventId:event?.id||null,choice:"离开",declined:true}))return false;
+  closeModal();
+  persistOuterLoop();
+  if(outerRunState.phase==="route")renderRouteMap();
+  else if(outerRunState.phase==="shop")renderOuterShop();
+  else enterOuterEncounter();
+  return true;
+}
+
+function resolveOuterEvent(choiceIndex, removeIndex = null, artifactId = null) {
   if (!outerRunState || outerRunState.phase !== "event") return;
   const event = currentEvent();
   const choice = event.choices[choiceIndex];
   if (!choice) return;
+  const artifactOffer=eventArtifactPurchaseChoice(choice)?GameEventArtifactOfferSystem.ensure(outerRunState,event,choiceIndex,choice):null;
+  if(artifactOffer&&!artifactId)return openEventArtifactOffer(event,choiceIndex,choice);
+  const artifactItem=artifactId&&artifactOffer?.items.find(item=>item.artifactId===artifactId);
+  if(artifactOffer&&!GameEventArtifactOfferSystem.canSelect(outerRunState,artifactOffer,artifactId))return false;
   if (choice.cost?.removeCard && removeIndex == null) {
     openOuterDeckSelection("事件代价 · 选择要精简的卡牌", index => resolveOuterEvent(choiceIndex, index));
     return;
@@ -878,9 +1170,12 @@ function resolveOuterEvent(choiceIndex, removeIndex = null) {
   const applied = GameOuterProgressionSystem.applyEventChoice(outerRunState, event, choice, {
     deckLength: () => run.decks[run.role].length,
     removeCard: () => removeOuterDeckCard(removeIndex),
-    addCard: () => addDeterministicOuterCard(choiceIndex)
+    addCard: () => addDeterministicOuterCard(choiceIndex),
+    artifactId:artifactId||null,
+    currencyCost:artifactItem?.price
   });
   if (!applied) return;
+  if(artifactOffer)GameEventArtifactOfferSystem.markClaimed(artifactOffer,artifactId);
   closeModal();
   GameOuterLoopSystem.completeEvent(outerRunState, {eventId: event.id, choice: choice.label});
   persistOuterLoop();
@@ -925,16 +1220,21 @@ function renderOuterShop() {
   }).join("");
   document.getElementById("shopArtifacts").innerHTML = outerRunState.shopStock.artifacts.map((item, index) => {
     const def = OUTER_CONTENT.artifactFor(item.artifactId);
-    return `<article class="artifact-offer ${item.sold ? "sold" : ""}">${artifactIconMarkup(def)}<div><b>${def.name}</b><p>${def.description}</p><span>${def.rarity}锚印遗珍 · 最高 ${def.maxLevel===1?"I":"III"} 级</span></div><button ${item.sold || outerRunState.currency < item.cost ? "disabled" : ""} onclick="buyOuterShopArtifact(${index})">${item.sold ? "已售出" : `${item.cost} 塔币`}</button></article>`;
+    const resultLevel=artifactRewardResultLevel(def);
+    return `<article class="artifact-offer ${item.sold ? "sold" : ""}" data-artifact-id="${def.id}" data-artifact-level="${resultLevel}" tabindex="0">${artifactIconMarkup(def,"",resultLevel)}<div><b>${def.name}</b><p>${def.description}</p><span>${def.rarity}锚印遗珍 · ${artifactRewardLevelLabel(def)}</span></div><button ${item.sold || outerRunState.currency < item.cost ? "disabled" : ""} onclick="buyOuterShopArtifact(${index})">${item.sold ? "已售出" : `${item.cost} 塔币`}</button></article>`;
   }).join("");
   const service = document.getElementById("shopServiceButton");
-  const serviceCost = Math.max(10, 35 - (GameOuterProgressionSystem.combinedEffects(outerRunState).serviceDiscount || 0));
-  service.disabled = outerRunState.shopServiceUsed || outerRunState.currency < serviceCost || run.decks[run.role].length <= 1;
-  service.textContent = outerRunState.shopServiceUsed ? "卡页整理 · 已使用" : `卡页整理 · ${serviceCost} 塔币`;
+  const shopId=GameShopInventorySystem.keyFor(outerRunState);
+  const serviceUsed=GameShopInventorySystem.serviceUsed(outerRunState,shopId);
+  const serviceCost = Math.max(10, GameShopInventorySystem.serviceCost(outerRunState) - (GameOuterProgressionSystem.combinedEffects(outerRunState).serviceDiscount || 0));
+  service.disabled = serviceUsed || outerRunState.currency < serviceCost || run.decks[run.role].length <= 1;
+  service.textContent = serviceUsed ? "卡页整理 · 已使用" : `卡页整理 · ${serviceCost} 塔币`;
   const intel = document.getElementById("shopIntelButton");
   const intelCost = GameOuterProgressionSystem.combinedEffects(outerRunState).freeRouteIntel ? 0 : 20;
-  intel.disabled = outerRunState.routeIntelPurchased || outerRunState.currency < intelCost;
-  intel.textContent = outerRunState.routeIntelPurchased ? "路线情报 · 已取得" : `路线情报 · ${intelCost || "免费"}`;
+  const currentFloorId=GameRunRouteSystem.currentFloor(outerRunState.route)?.id||1;
+  const hasFloorIntel=(outerRunState.routeIntelFloors||[]).includes(currentFloorId);
+  intel.disabled = hasFloorIntel || outerRunState.currency < intelCost;
+  intel.textContent = hasFloorIntel ? "本层路线情报 · 已取得" : `本层路线情报 · ${intelCost || "免费"}`;
 }
 
 function buyOuterShopCard(index) {
@@ -967,6 +1267,7 @@ function buyOuterShopService() {
 
 function buyOuterRouteIntel() {
   if (!GameOuterProgressionSystem.buyRouteIntel(outerRunState)) return;
+  if(GameRunRouteSystem.isV2(outerRunState.route))GameRunRouteSystem.revealHiddenEdges(outerRunState.route,{floor:GameRunRouteSystem.currentFloor(outerRunState.route)?.id,count:1});
   persistOuterLoop();
   renderOuterShop();
 }
@@ -992,7 +1293,7 @@ function leaveOuterShop() {
 function openReleaseReadinessReport(){
   const report=GameReleaseReadinessSystem.report(profileState),gate=(label,pass,value,target)=>`<section class="${pass?"pass":"pending"}"><b>${label}</b><span>${value}</span><small>${pass?"达到门禁":"样本不足或未达标"} · 目标 ${target}</small></section>`;
   const roleRows=Object.entries(report.roles).map(([role,row])=>`<span>${ROLE_NAME[role]||role} · ${row.battles} 战 · 胜率 ${(row.rate*100).toFixed(1)}%</span>`).join("");
-  openModal(`<div class="release-readiness"><p class="eyebrow">v0.3.0 正式平衡记录</p><h1>本地平衡门禁</h1><p>只统计本机完成的公开战斗结果，不记录手牌、未来随机或剧情选择。</p><div class="release-gate-grid">${gate("普通战时长",report.gates.duration,`${report.averageMinutes.toFixed(1)} 分钟`,`8-12 分钟`)}${gate("90 行动占比",report.gates.settlement,`${(report.settlementRate*100).toFixed(1)}%`,`低于 15%`)}${gate("四角色胜率差",report.gates.roleSpread,`${(report.roleWinSpread*100).toFixed(1)}%`,`不高于 12%`)}${gate("商店有效购买",report.gates.shop,`${report.averageShopPurchases.toFixed(2)} 次`,`平均 1-2 次`)}</div><h2>角色样本</h2><div class="release-role-rows">${roleRows||"尚无普通战样本。"}</div><p class="small">临时物品主导性和永久成长核心决策仍需结合本机记录复核。</p><button onclick="closeModal()">关闭</button></div>`);
+  openModal(`<div class="release-readiness"><p class="eyebrow">v0.3.1 正式平衡记录</p><h1>本地平衡门禁</h1><p>只统计本机完成的公开战斗结果，不记录手牌、未来随机或剧情选择。</p><div class="release-gate-grid">${gate("普通战时长",report.gates.duration,`${report.averageMinutes.toFixed(1)} 分钟`,`8-12 分钟`)}${gate("90 行动占比",report.gates.settlement,`${(report.settlementRate*100).toFixed(1)}%`,`低于 15%`)}${gate("四角色胜率差",report.gates.roleSpread,`${(report.roleWinSpread*100).toFixed(1)}%`,`不高于 12%`)}${gate("商店有效购买",report.gates.shop,`${report.averageShopPurchases.toFixed(2)} 次`,`平均 1-2 次`)}</div><h2>角色样本</h2><div class="release-role-rows">${roleRows||"尚无普通战样本。"}</div><p class="small">临时物品主导性和永久成长核心决策仍需结合本机记录复核。</p><button onclick="closeModal()">关闭</button></div>`);
 }
 
 function renderOuterRest() {
@@ -1021,11 +1322,22 @@ function resolveOuterRest(choice) {
   if (!outerRunState || outerRunState.phase !== "rest") return;
   if (choice === "remove") return openOuterDeckSelection("休整 · 选择要移除的卡牌", index => finishOuterRest(choice, {removeCard: () => removeOuterDeckCard(index)}));
   if (choice === "protect") return openOuterDeckSelection("休整 · 选择要保护的卡牌", index => finishOuterRest(choice, {protectCard: () => {run.decks[run.role][index].protected = true; return true;}}));
+  if (choice === "upgrade") return openOuterArtifactSelection("休整 · 选择要校准的锚印遗珍", artifactId => finishOuterRest(choice, {artifactId}));
   finishOuterRest(choice);
+}
+
+function openOuterArtifactSelection(title,onSelect){
+  const entries=(outerRunState?.artifacts||[]).map(owned=>({owned,definition:OUTER_CONTENT.artifactFor(owned.id)}))
+    .filter(entry=>entry.definition&&entry.owned.level<(entry.definition.maxLevel||1));
+  if(!entries.length)return false;
+  openModal(`<div class="outer-artifact-selection"><h1>${title}</h1><div class="outer-artifact-choice-list">${entries.map(entry=>`<button data-artifact-id="${entry.definition.id}" data-artifact-level="${entry.owned.level}" onclick="outerArtifactSelectionCallback('${entry.definition.id}')">${artifactIconMarkup(entry.definition)}<span><b>${entry.definition.name} · ${"I".repeat(entry.owned.level)}</b><small>校准后：${"I".repeat(entry.owned.level+1)}</small></span></button>`).join("")}</div><button onclick="closeModal()">取消</button></div>`);
+  window.outerArtifactSelectionCallback=onSelect;
+  return true;
 }
 
 function finishOuterRest(choice, handlers = {}) {
   if (!GameOuterProgressionSystem.resolveRest(outerRunState, choice, handlers)) return;
+  if(choice==="scout"&&GameRunRouteSystem.isV2(outerRunState.route))GameRunRouteSystem.revealHiddenEdges(outerRunState.route,{floor:GameRunRouteSystem.currentFloor(outerRunState.route)?.id,count:1});
   if (!GameOuterLoopSystem.completeRest(outerRunState, {choice})) return;
   persistOuterLoop();
   closeModal();
@@ -1036,7 +1348,8 @@ function renderRunSummary() {
   if (!outerRunState || outerRunState.phase !== "summary") return;
   showScreen("summaryScreen");
   const won = outerRunState.outcome === "victory";
-  document.getElementById("summaryOutcome").textContent = won ? "本次观测完成" : "观测中断";
+  const abandoned=outerRunState.outcome==="abandoned";
+  document.getElementById("summaryOutcome").textContent = won ? "本次观测完成" : abandoned?"本次观测已提前收束":"观测中断";
   document.getElementById("summaryOutcome").className = `summary-outcome ${won ? "victory" : "defeat"}`;
   document.getElementById("summaryRole").textContent = ROLE_NAME[outerRunState.role];
   const plannedBattles = outerRunState.mode === "route"
@@ -1057,9 +1370,18 @@ function renderRunSummary() {
     ? outerRunState.route.history.map(item => {
       const node = GameRunRouteSystem.findNode(outerRunState.route, item.nodeId);
       return `<span class="route-result ${item.won === false ? "lost" : "won"}">${node?.title || item.type} · ${GameRunRouteSystem.TYPE_META[item.type]?.label || item.type}</span>`;
-    }).concat(outerRunState.outcome === "defeat" ? [`<span class="route-result lost">${GameOuterLoopSystem.currentRouteNode(outerRunState)?.title || "战斗"} · 中断</span>`] : []).join("")
+    }).concat(outerRunState.outcome === "defeat" ? [`<span class="route-result lost">${GameOuterLoopSystem.currentRouteNode(outerRunState)?.title || "战斗"} · 中断</span>`] : abandoned?[`<span class="route-result lost">主动结束观测 · 当前记录已保留</span>`]:[]).join("")
     : outerRunState.battleHistory.map(item =>
       `<span class="route-result ${item.won ? "won" : "lost"}">${ROLE_NAME[item.opponentId]}${item.boss ? " · Boss" : ""}</span>`).join("");
+  const minimum=(profileState.facilities?.aetherRefinery||0)<1?GameOuterLoopSystem.WORKSHOP_COST:0;
+  const score=GameRunSettlementScoreSystem.score(outerRunState,{
+    effects:GameOuterProgressionSystem.combinedEffects(outerRunState),minimumAnchors:minimum
+  });
+  const summaryArtifacts=(outerRunState.artifacts||[]).map(owned=>{
+    const definition=OUTER_CONTENT.artifactFor(owned.id),level=Math.max(1,Number(owned.level)||1);
+    return definition?`<span class="summary-artifact" data-artifact-id="${definition.id}" data-artifact-level="${level}" tabindex="0">${artifactIconMarkup(definition,"",level)}<b>${definition.name}</b></span>`:"";
+  }).join("");
+  document.getElementById("summaryScore").innerHTML=`<header><div><span>基础观测评分</span><b>${score.rawScore} / ${score.baseMaxAnchors}</b></div><div><span>观测深度倍率</span><b>×${score.difficultyMultiplier.toFixed(1)}</b><small>本局上限 ${score.maxAnchors}</small></div><div>${GameRunResourceView.icon("anchors")}<span>预计存在锚点</span><b>${score.anchorGain}</b></div><div>${GameRunResourceView.icon("memories")}<span>预计记忆回想</span><b>${score.memoryGain}</b></div></header><div class="summary-score-grid">${score.components.map(item=>`<div><span>${item.label}</span><b>${item.value} / ${item.cap}</b></div>`).join("")}</div><p>${GameRunResourceView.icon("currency")} 剩余塔币 ${score.metrics.currency} · 累计占领 ${score.metrics.playerArea.toFixed(1)} U² · 遗珍 ${score.metrics.artifacts} 件${score.minimumApplied?" · 已应用首次建塔 60 锚点保底":""}</p>${summaryArtifacts?`<div class="summary-artifact-list">${summaryArtifacts}</div>`:""}`;
 }
 
 function applyOuterSettlement() {
@@ -1079,7 +1401,7 @@ function renderFacilityRepair() {
   if (!outerRunState || outerRunState.phase !== "facility") return;
   showScreen("facilityScreen");
   document.getElementById("facilityAnchors").textContent = profileState.resources.anchors;
-  document.getElementById("facilityReward").textContent = `本局获得 ${outerRunState.settlement.anchorGain} 存在锚点 · ${outerRunState.settlement.memoryGain} 记忆回想 · ${outerRunState.settlement.researchGain} 研究 · ${outerRunState.settlement.fragmentGain} 残页`;
+  document.getElementById("facilityReward").innerHTML = `${GameRunResourceView.icon("anchors")} 本局获得 ${outerRunState.settlement.anchorGain} 存在锚点 · ${GameRunResourceView.icon("memories")} ${outerRunState.settlement.memoryGain} 记忆回想 · ${GameRunResourceView.icon("research")} ${outerRunState.settlement.researchGain} 研究 · ${GameRunResourceView.icon("fragments")} ${outerRunState.settlement.fragmentGain} 残页`;
   document.getElementById("facilityDescription").textContent = "本次回塔可建设或升级一项设施，也可以保留锚点。设施变化会永久保存在大厅。";
   document.getElementById("facilityChoices").innerHTML = OUTER_CONTENT.facilities.map(def => {
     const level = profileState.facilities[def.id] || 0;
@@ -1129,11 +1451,16 @@ function renderCharacterRooms() {
     const stage = GameOuterProgressionSystem.roomStage(profileState, room.id);
     const view = NARRATIVE_KNOWLEDGE.roomPresentation(profileState, room, ROLE_NAME[room.id]);
     const stageName = view.identityKnown ? room.stages[stage - 1] : view.stageName;
-    return `<button type="button" class="character-room room-stage-${stage} ${active ? "has-dialogue" : ""}" onclick="${active ? "openScheduledDialogue()" : `openHallRoom('${room.id}')`}"><img class="room-character-portrait" src="${room.asset}" alt=""><span><b>${view.name}</b><small>${view.organization} · ${active ? "有新的回塔对话" : stageName}</small></span></button>`;
+    return `<button type="button" class="character-room room-stage-${stage} ${active ? "has-dialogue" : ""}" onclick="openHallRoom('${room.id}',${active})"><img class="room-character-portrait" src="${room.asset}" alt=""><span><b>${view.name}</b><small>${view.organization} · ${active ? "有新的回塔对话" : stageName}</small></span></button>`;
   }).join("");
   const current = GameOuterProgressionSystem.currentScheduledDialogue(outerRunState);
-  document.getElementById("returnDialoguePrompt").innerHTML = current ? `<b>${current.title}</b><span>${ROLE_NAME[current.speaker] || current.speaker}正在等待本次回塔记录。</span><button onclick="openScheduledDialogue()">继续对话</button>` : `<b>回塔调度完成</b><span>本次最多安排一段主线与一段角色内容，其余记录可以在大厅回看。</span>`;
+  document.getElementById("returnDialoguePrompt").innerHTML = current ? `<b>${current.title}</b><span>${ROLE_NAME[current.speaker] || current.speaker}正在等待本次回塔记录。</span><button onclick="openScheduledRoom()">进入房间</button>` : `<b>回塔调度完成</b><span>本次最多安排一段主线与一段角色内容，其余记录可以在大厅回看。</span>`;
   document.getElementById("returnHallButton").disabled = !GameOuterLoopSystem.canReturnToHall(outerRunState);
+}
+
+function openScheduledRoom() {
+  const dialogue=GameOuterProgressionSystem.currentScheduledDialogue(outerRunState);
+  if(dialogue?.room)openHallRoom(dialogue.room,true);
 }
 
 function openScheduledDialogue() {

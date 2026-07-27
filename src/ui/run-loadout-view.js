@@ -2,7 +2,7 @@
   "use strict";
 
   const RUN_SCREEN_IDS = Object.freeze([
-    "routeScreen", "room", "restScreen", "eventScreen", "shopScreen", "battle", "summaryScreen"
+    "routeScreen", "anchorScreen", "cacheScreen", "commissionScreen", "room", "restScreen", "eventScreen", "shopScreen", "battle", "summaryScreen"
   ]);
   const runScreens = new Set(RUN_SCREEN_IDS);
 
@@ -27,12 +27,13 @@
     return artifactEntries(state, artifactFor).slice(0, 3);
   }
 
-  function artifactIcon(definition, className = "") {
+  function artifactIcon(definition, className = "", level = 1) {
+    const inspect=`data-artifact-id="${definition.id}" data-artifact-level="${level}" tabindex="0"`;
     if (definition.art?.asset) {
-      return `<span class="run-relic-icon ${className}" style="background-image:url('${definition.art.asset}');background-size:cover;background-position:center"></span>`;
+      return `<span class="run-relic-icon ${className}" ${inspect} style="background-image:url('${definition.art.asset}');background-size:cover;background-position:center"></span>`;
     }
     const index = Number(definition.art?.index) || 0;
-    return `<span class="run-relic-icon ${className}" style="--artifact-x:${index % 4};--artifact-y:${Math.floor(index / 4)}"></span>`;
+    return `<span class="run-relic-icon ${className}" ${inspect} style="--artifact-x:${index % 4};--artifact-y:${Math.floor(index / 4)}"></span>`;
   }
 
   function activeScreenId() {
@@ -58,11 +59,12 @@
     const roleName = typeof ROLE_NAME !== "undefined" ? ROLE_NAME[state.role] : state.role;
     dock.innerHTML = `
       <div class="run-loadout-identity"><span>本次观测</span><b>${roleName}</b></div>
+      ${global.GameRunResourceView?.renderStrip(state,typeof profileState!=="undefined"?profileState:null)||""}
       <div class="run-loadout-actions">
         <button type="button" class="run-loadout-action" onclick="GameRunLoadoutView.openDeck()"><span>卡牌构筑</span><b>${deck.length}</b></button>
         <button type="button" class="run-loadout-action" onclick="GameRunLoadoutView.openArtifacts()"><span>锚印遗珍</span><b>${artifacts.length}</b></button>
         <div class="run-relic-preview" aria-label="最先获得的锚印遗珍">
-          ${previews.length ? previews.map(entry => `<button type="button" title="${entry.definition.name}" aria-label="查看${entry.definition.name}" onclick="GameRunLoadoutView.openArtifacts()">${artifactIcon(entry.definition)}</button>`).join("") : `<span class="run-relic-empty">尚未获得</span>`}
+          ${previews.length ? previews.map(entry => `<button type="button" title="${entry.definition.name}" aria-label="查看${entry.definition.name}" data-artifact-id="${entry.definition.id}" data-artifact-level="${entry.owned.level}" onclick="GameRunLoadoutView.openArtifacts()">${artifactIcon(entry.definition,"",entry.owned.level)}</button>`).join("") : `<span class="run-relic-empty">尚未获得</span>`}
           ${artifacts.length > 3 ? `<span class="run-relic-more" title="另有 ${artifacts.length - 3} 件">+${artifacts.length - 3}</span>` : ""}
         </div>
       </div>`;
@@ -85,6 +87,7 @@
     const deck = currentDeck(state);
     if (!state) return false;
     const protectedCount = deck.filter(card => card.protected).length;
+    const augment=global.GameRoleSkillAugmentationSystem?.definition(state.skillAugmentId);
     const cards = deck.map((card, index) => {
       const definition = typeof getDef === "function" ? getDef(card) : null;
       if (!definition) return "";
@@ -98,6 +101,7 @@
       });
     }).join("");
     return showPanel("当前卡牌构筑", `
+      <div class="run-skill-augment-snapshot"><span>本局技能校准 · 已锁定</span><b>${augment?.name||"标准技能"}</b><small>${augment?.description||"使用角色技能的基础规则。"}</small></div>
       <div class="run-loadout-summary"><span>${deck.length} 张卡牌</span><span>${protectedCount} 张已保护</span></div>
       <div class="run-loadout-card-grid">${cards || `<p class="run-loadout-empty">当前构筑中没有卡牌。</p>`}</div>`, "deck");
   }
@@ -109,8 +113,8 @@
     const content = artifacts.length ? artifacts.map(entry => {
       const definition = entry.definition;
       const level = Math.max(1, Number(entry.owned.level) || 1);
-      return `<article class="run-relic-entry">
-        ${artifactIcon(definition, "run-relic-detail-icon")}
+      return `<article class="run-relic-entry" data-artifact-id="${definition.id}" data-artifact-level="${level}" tabindex="0">
+        ${artifactIcon(definition, "run-relic-detail-icon",level)}
         <div><span class="eyebrow">第 ${entry.index + 1} 件 · ${definition.rarity || "锚印"}</span><h2>${definition.name}${definition.maxLevel > 1 ? ` · ${"I".repeat(level)}` : ""}</h2><p>${definition.description}</p></div>
       </article>`;
     }).join("") : `<div class="run-loadout-empty"><b>尚未获得锚印遗珍</b><span>本次观测中获得的遗珍会按取得顺序记录在这里。</span></div>`;

@@ -50,6 +50,18 @@ test("production paint fields use 32 samples per world unit", () => {
   assert.equal(field.height / GameWorldSpace.height, 32);
 });
 
+test("paint field revision changes only when continuous ink changes", () => {
+  const field = GamePaintField.create({width: 120, height: 60});
+  const shape = GameContinuousGeometry.circle({x: 10, y: 10}, 1);
+  assert.equal(field.version(), 0);
+  field.apply({shape, owner: 1, kind: "paint", strength: 1});
+  assert.equal(field.version(), 1);
+  field.apply({shape, owner: 1, kind: "paint", strength: 1});
+  assert.equal(field.version(), 1);
+  field.apply({shape, owner: 1, kind: "effect", mode: "neutralize"});
+  assert.equal(field.version(), 2);
+});
+
 test("continuous paint is deterministic and territory always totals 1800U2", () => {
   const shape = GameContinuousGeometry.pathStroke([{x: 2, y: 10}, {x: 18, y: 10}], 0.75);
   const first = GamePaintField.create({width: 240, height: 120});
@@ -438,6 +450,18 @@ test("friendly crystallized ink still controls an ink well capture ring", () => 
   const control = GameWellControlSystem.ringControl(field, position);
   assert.ok(control.playerRatio >= .66);
   assert.equal(GameWellControlSystem.controllingOwner(control), 1);
+});
+
+test("an owned eternal crystal controls an ink well without underlying paint", () => {
+  const regions=GameContinuousRegions.create();
+  const field=GamePaintField.create({width:240,height:120,regions});
+  const position={x:18,y:15};
+  regions.add({id:"eternal-well",type:"crystal",owner:1,
+    shape:GameContinuousGeometry.circle(position,2.5),permanent:true});
+  const control=GameWellControlSystem.ringControl(field,position,{regions});
+  assert.equal(control.playerRatio,1);
+  assert.equal(control.enemyRatio,0);
+  assert.equal(GameWellControlSystem.controllingOwner(control),1);
 });
 
 test("action sequencing follows path arc length without mutating the action plan", () => {

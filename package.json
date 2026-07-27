@@ -1,6 +1,6 @@
 {
   "name": "fading-edge-prototype",
-  "version": "0.3.0",
+  "version": "0.3.4",
   "private": true,
   "scripts": {
     "dev": "node tools/dev-server.mjs",
